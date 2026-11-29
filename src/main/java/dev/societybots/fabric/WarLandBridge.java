@@ -145,6 +145,8 @@ final class WarLandBridge {
    }
 
    static void install() {
+      hook("OfflineBotSaveProof", "registerOfflineBotSaveProof", args ->
+         OfflineBotSaveEvidence.hasVerifiedFakeSaves((MinecraftServer)args[0], (UUID)args[1]));
       hook("BeforeOwnerChange", "registerBeforeOwnerChange", args -> TerritoryTransferCleanup.before(
          (MinecraftServer)args[0], (String)args[1], (Integer)args[2], (Integer)args[3],
          (UUID)args[4], (UUID)args[5], (UUID)args[6]));

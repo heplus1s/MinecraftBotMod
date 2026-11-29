@@ -218,7 +218,9 @@ public final class LiveDiplomacy {
       if (var0 != null && var1 != null && var0.isOnThread()) {
          LiveDiplomacy.WorldDiplomacy var2 = world(var0);
          LiveDiplomacy.Snapshot var3 = snapshot(var0, var2);
-         return !var2.ledger.humans().containsKey(var1)
+         ServerPlayerEntity live = var0.getPlayerManager().getPlayer(var1);
+         return (live == null || OfflineBotSaveEvidence.nativeNonShadowFake(live))
+            && !var2.ledger.humans().containsKey(var1)
             && var3.role(var1) == OwnershipRules.Role.INDEPENDENT
             && LightBuyerAccess.isFormalIdentity(var0, var1)
             && LiveNobility.mayLead(var0, var1);

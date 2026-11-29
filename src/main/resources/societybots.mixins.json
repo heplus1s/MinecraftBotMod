@@ -18,6 +18,7 @@
     "LightWorkerVanillaConversion",
     "BotCombatEffects",
     "BotCombatInstantEffects",
-    "BotCombatArrowContact"
+    "BotCombatArrowContact",
+    "FormalFakeSavedData"
   ]
 }
