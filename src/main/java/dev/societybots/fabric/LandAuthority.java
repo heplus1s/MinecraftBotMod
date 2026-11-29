@@ -1,0 +1,165 @@
+package dev.societybots.fabric;
+
+import java.lang.reflect.Method;
+import java.util.UUID;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.BlockPos;
+
+public final class LandAuthority {
+   private LandAuthority() {
+   }
+
+   static boolean mayWork(ServerPlayerEntity var0, BlockPos var1) {
+      return var0 != null && !CombatBoundary.militaryActive(var0) && mayActAutonomously(var0.getServerWorld(), var0.getUuid(), var1) && mayTraverse(var0, var1);
+   }
+
+   static boolean mayTraverse(ServerPlayerEntity var0, BlockPos var1) {
+      if (!SocietyBotsMod.isRegisteredOrdinary(var0)) {
+         return false;
+      } else if (!FabricLoader.getInstance().isModLoaded("landmod")) {
+         return true;
+      } else if (LandAuthority.Binding.READ == null) {
+         return false;
+      } else {
+         try {
+            return Boolean.TRUE.equals(LandAuthority.Binding.READ.invoke(null, var0, var1));
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var2) {
+            return false;
+         }
+      }
+   }
+
+   public static boolean mayWorkAsOwner(ServerWorld var0, UUID var1, BlockPos var2) {
+      if (var0 != null && var1 != null && var2 != null) {
+         try {
+            MinecraftServer var3 = var0.getServer();
+            if (var3 == null
+               || !var3.isOnThread()
+               || var3.getWorld(var0.getRegistryKey()) != var0
+               || var0.isOutOfHeightLimit(var2)
+               || !var0.getWorldBorder().contains(var2)
+               || !var0.getChunkManager().isChunkLoaded(var2.getX() >> 4, var2.getZ() >> 4)
+               || LiveWars.workSealed(var0, var2)) {
+               return false;
+            } else {
+               return !FabricLoader.getInstance().isModLoaded("landmod")
+                  ? true
+                  : LandAuthority.OwnerBinding.READ != null && Boolean.TRUE.equals(LandAuthority.OwnerBinding.READ.invoke(null, var0, var1, var2));
+            }
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var4) {
+            return false;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   private static LandAuthority.Title title(ServerWorld var0, BlockPos var1) {
+      if (var0 == null
+         || var1 == null
+         || !var0.getServer().isOnThread()
+         || !var0.isInBuildLimit(var1)
+         || !var0.getWorldBorder().contains(var1)
+         || !var0.getChunkManager().isChunkLoaded(var1.getX() >> 4, var1.getZ() >> 4)) {
+         return new LandAuthority.Title(false, null);
+      } else if (!FabricLoader.getInstance().isModLoaded("landmod")) {
+         return new LandAuthority.Title(true, null);
+      } else if (LandAuthority.OwnerBinding.CLAIM == null) {
+         return new LandAuthority.Title(false, null);
+      } else {
+         try {
+            Object var2 = LandAuthority.OwnerBinding.CLAIM
+               .invoke(null, var0.getServer(), var0.getRegistryKey().getValue().toString(), var1.getX() >> 4, var1.getZ() >> 4);
+            if (var2 == null) {
+               return new LandAuthority.Title(true, null);
+            } else {
+               return var2.getClass().getMethod("owner").invoke(var2) instanceof UUID var4
+                  ? new LandAuthority.Title(true, var4)
+                  : new LandAuthority.Title(false, null);
+            }
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var5) {
+            return new LandAuthority.Title(false, null);
+         }
+      }
+   }
+
+   public static boolean ownsTitle(ServerWorld var0, UUID var1, BlockPos var2) {
+      LandAuthority.Title var3 = title(var0, var2);
+      return var3.known && var1 != null && var1.equals(var3.owner);
+   }
+
+   public static boolean mayEnterCombat(ServerWorld var0, UUID var1, BlockPos var2) {
+      LandAuthority.Title var3 = title(var0, var2);
+      return var3.known && (var3.owner == null || var3.owner.equals(var1));
+   }
+
+   public static boolean mayActAutonomously(ServerWorld var0, UUID var1, BlockPos var2) {
+      return mayEnterCombat(var0, var1, var2) && mayWorkAsOwner(var0, var1, var2);
+   }
+
+   public static boolean mayDoExplicitWork(ServerWorld var0, UUID var1, BlockPos var2) {
+      ServerPlayerEntity var3 = var0 != null && var1 != null ? var0.getServer().getPlayerManager().getPlayer(var1) : null;
+      return LiveHiring.human(var3) && var3.getServerWorld() == var0 && mayActAutonomously(var0, var1, var2);
+   }
+
+   public static boolean mayPlacePublicRemains(ServerWorld var0, UUID var1, BlockPos var2) {
+      if (!mayWorkAsOwner(var0, var1, var2)) {
+         return false;
+      } else if (!FabricLoader.getInstance().isModLoaded("landmod")) {
+         return true;
+      } else if (LandAuthority.OwnerBinding.CLAIM == null) {
+         return false;
+      } else {
+         try {
+            return LandAuthority.OwnerBinding.CLAIM
+                  .invoke(null, var0.getServer(), var0.getRegistryKey().getValue().toString(), var2.getX() >> 4, var2.getZ() >> 4)
+               == null;
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var3) {
+            return false;
+         }
+      }
+   }
+
+   private static final class Binding {
+      static final Method READ = lookup();
+
+      static Method lookup() {
+         try {
+            try {
+               return Class.forName("dev.jdguo.land.api.LandApi").getMethod("allowsActorChange", ServerPlayerEntity.class, BlockPos.class);
+            } catch (NoSuchMethodException var0) {
+               return Class.forName("dev.jdguo.land.protect.ClaimProtection").getMethod("allows", ServerPlayerEntity.class, BlockPos.class);
+            }
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var1) {
+            return null;
+         }
+      }
+   }
+
+   private static final class OwnerBinding {
+      static final Method READ = lookup();
+      static final Method CLAIM = claim();
+
+      private static Method claim() {
+         try {
+            return Class.forName("dev.jdguo.land.api.LandApi").getMethod("claimAt", MinecraftServer.class, String.class, int.class, int.class);
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var0) {
+            return null;
+         }
+      }
+
+      private static Method lookup() {
+         try {
+            return Class.forName("dev.jdguo.land.api.LandApi").getMethod("allowsOwnerChange", ServerWorld.class, UUID.class, BlockPos.class);
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException var0) {
+            return null;
+         }
+      }
+   }
+
+   private record Title(boolean known, UUID owner) {
+   }
+}

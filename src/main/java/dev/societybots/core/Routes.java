@@ -21,7 +21,7 @@ public final class Routes {
     public enum State { SEARCHING, FOUND, NO_KNOWN_ROUTE, BUDGET_EXHAUSTED }
     private record Pending(Node node, long cost, long serial) {}
     private final View view;
-    private final Pos destination;
+    private final Set<Pos> destinations;
     private final int limit;
     private final Map<Node,Long> distances = new HashMap<>();
     private final Map<Node,Node> previous = new HashMap<>();
@@ -33,8 +33,12 @@ public final class Routes {
     private State state = State.SEARCHING;
 
     public Routes(View view, Node start, Pos destination, int totalOfferLimit) {
+        this(view,start,Set.of(destination),totalOfferLimit);
+    }
+    public Routes(View view, Node start, Set<Pos> destinations, int totalOfferLimit) {
         this.view = Objects.requireNonNull(view);
-        this.destination = Objects.requireNonNull(destination);
+        this.destinations = Set.copyOf(destinations);
+        if (this.destinations.isEmpty() || this.destinations.size()>64) throw new IllegalArgumentException("destination set");
         if (start.mode() != Mode.WALK || totalOfferLimit < 1 || totalOfferLimit > 50_000)
             throw new IllegalArgumentException("start or limit");
         this.limit = totalOfferLimit;
@@ -49,7 +53,7 @@ public final class Routes {
             if (here == null) return state = State.NO_KNOWN_ROUTE;
             if (here.cost != distances.getOrDefault(here.node, Long.MAX_VALUE)
                     || !view.loaded(here.node.pos()) || !view.permitted(here.node)) continue;
-            if (here.node.mode() == Mode.WALK && here.node.pos().equals(destination)) {
+            if (here.node.mode() == Mode.WALK && destinations.contains(here.node.pos())) {
                 var result = new ArrayList<Node>();
                 for (Node p = here.node; p != null; p = previous.get(p)) result.add(p);
                 Collections.reverse(result);

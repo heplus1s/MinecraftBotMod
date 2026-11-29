@@ -7,17 +7,19 @@ import java.util.Comparator;
 import java.util.Objects;
 import java.util.Optional;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.decoration.InteractionEntity;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.PersistentState;
 import net.minecraft.world.RaycastContext;
 
 /** Observes existing world service points without opening a menu or submitting a trade. */
-final class WorldCounters {
+public final class WorldCounters {
     private WorldCounters() {}
     private static final double REACH=4;
     static boolean nearby(ServerPlayerEntity actor,CounterVisit.Service service) {
@@ -32,6 +34,65 @@ final class WorldCounters {
         var probe=new CounterVisit.Task(service,"probe","read-only");
         return nearby.stream().sorted(Comparator.comparingDouble(actor::squaredDistanceTo))
                 .anyMatch(e->observe(actor,e.getUuid(),probe)!=null);
+    }
+    /** For leisure routing: select an actual registered table, not arbitrary entity tags. No play/payment. */
+    record ArcadeStop(UUID marker,BlockPos stand) {}
+    static Optional<ArcadeStop> nearbyArcadeStand(ServerPlayerEntity bot) {
+        if(!eligible(bot) || !FabricLoader.getInstance().isModLoaded("arcadehall")) return Optional.empty();
+        var world=bot.getServerWorld();
+        var tables=world.getEntitiesByClass(InteractionEntity.class,bot.getBoundingBox().expand(14,3,14),
+                marker->marker.isAlive() && marker.getCommandTags().contains(markerTag("arcadehall")));
+        if(tables.size()>32) return Optional.empty();
+        for(var marker:tables.stream().sorted(Comparator.comparingDouble(bot::squaredDistanceTo)).toList()) {
+            if(!registered(bot.getServer(),marker,CounterVisit.Service.ARCADE_TABLE)) continue;
+            for(var step:net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+                var point=marker.getBlockPos().offset(step);
+                if(WorkWalk.toPoint(bot,point).isPresent()) return Optional.of(new ArcadeStop(marker.getUuid(),point));
+            }
+        }
+        return Optional.empty();
+    }
+    static boolean atArcadeTable(ServerPlayerEntity bot,ArcadeStop stop) {
+        return stop!=null && bot.squaredDistanceTo(net.minecraft.util.math.Vec3d.ofBottomCenter(stop.stand()))<1
+                && LandAuthority.mayWork(bot,stop.stand())
+                && observe(bot,stop.marker(),new CounterVisit.Task(CounterVisit.Service.ARCADE_TABLE,"probe","leisure"))!=null;
+    }
+    /** Read-only physical observation for a non-player; this does not authorize arcade actions. */
+    public static boolean observesLoadedLeisureTable(Entity actor, UUID markerId) {
+        if (actor==null || markerId==null || !actor.isAlive() || actor.isRemoved()
+                || !(actor.getWorld() instanceof ServerWorld world)
+                || world.getServer()==null || !world.getServer().isOnThread()
+                || !FabricLoader.getInstance().isModLoaded("arcadehall")) return false;
+        return world.getEntity(markerId) instanceof InteractionEntity marker
+                && marker.isAlive() && marker.getCommandTags().contains(markerTag("arcadehall"))
+                && reachable(actor,marker) && registered(world.getServer(),marker,CounterVisit.Service.ARCADE_TABLE);
+    }
+    /** Loaded, registered roulette sites near a leisure NPC; no pathfinding, authorization, or mutation. */
+    public record LeisureSite(UUID marker, BlockPos base) {}
+    public static java.util.List<LeisureSite> loadedLeisureSites(Entity actor) {
+        if (actor==null || !actor.isAlive() || actor.isRemoved()
+                || !(actor.getWorld() instanceof ServerWorld world) || !world.getServer().isOnThread()
+                || !FabricLoader.getInstance().isModLoaded("arcadehall")) return java.util.List.of();
+        var tables=world.getEntitiesByClass(InteractionEntity.class,actor.getBoundingBox().expand(8,2,8),
+                marker->marker.isAlive() && marker.getCommandTags().contains(markerTag("arcadehall")));
+        if(tables.size()>32) return java.util.List.of();
+        return tables.stream().sorted(Comparator.<InteractionEntity>comparingDouble(actor::squaredDistanceTo)
+                .thenComparing(InteractionEntity::getUuid)).map(marker->loadedLeisureSite(actor,marker.getUuid()))
+                .flatMap(Optional::stream).limit(4).toList();
+    }
+    public static Optional<LeisureSite> loadedLeisureSite(Entity actor,UUID markerId) {
+        if (actor==null || markerId==null || !actor.isAlive() || actor.isRemoved()
+                || !(actor.getWorld() instanceof ServerWorld world) || !world.getServer().isOnThread()
+                || !FabricLoader.getInstance().isModLoaded("arcadehall")
+                || !(world.getEntity(markerId) instanceof InteractionEntity marker) || !marker.isAlive()
+                || !marker.getCommandTags().contains(markerTag("arcadehall"))) return Optional.empty();
+        var base=BlockPos.ofFloored(marker.getX(),marker.getY()-0.125,marker.getZ());
+        if (!base.isWithinDistance(actor.getPos(),10) || !world.getWorldBorder().contains(base)
+                || world.getChunkManager().getWorldChunk(base.getX()>>4,base.getZ()>>4)==null) return Optional.empty();
+        try {
+            var venue=arcadeVenue(world.getServer(),marker,CounterVisit.Service.ARCADE_TABLE);
+            return venue!=null && "roulette".equals(venue.game())?Optional.of(new LeisureSite(markerId,base)):Optional.empty();
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return Optional.empty(); }
     }
     private static boolean eligible(ServerPlayerEntity actor) {
         return SocietyBotsMod.isRegisteredOrdinary(actor);
@@ -66,8 +127,8 @@ final class WorldCounters {
         var site=new CounterVisit.Deployment(marker.getUuid(),0,task.service(),anchor,REACH);
         return new CounterVisit.Observation(new CounterVisit.Point(dim,eye.x,eye.y,eye.z),site,true,false,true,stamp);
     }
-    private static boolean reachable(ServerPlayerEntity actor,InteractionEntity marker) {
-        var world=actor.getServerWorld();
+    private static boolean reachable(Entity actor,InteractionEntity marker) {
+        if (!(actor.getWorld() instanceof ServerWorld world)) return false;
         if(marker.isRemoved()||marker.getWorld()!=world) return false;
         var target=marker.getBoundingBox().getCenter();
         var eye=actor.getEyePos();
@@ -121,18 +182,22 @@ final class WorldCounters {
     }
     private static boolean arcade(MinecraftServer server,InteractionEntity marker,CounterVisit.Service service)
             throws ReflectiveOperationException {
+        return arcadeVenue(server,marker,service)!=null;
+    }
+    private static ArcadeVenue arcadeVenue(MinecraftServer server,InteractionEntity marker,CounterVisit.Service service)
+            throws ReflectiveOperationException {
         var markerId=key(marker,"arcadehall_id_").map(UUID::fromString).orElse(null);
-        if(markerId==null) return false;
+        if(markerId==null) return null;
         // Optional, versioned-by-schema observation only. No call to play/settlement/private actions.
         var getter=Class.forName("dev.jdguo.arcade.ArcadeTables").getDeclaredMethod("get",MinecraftServer.class);
-        if(!getter.trySetAccessible()) return false;
+        if(!getter.trySetAccessible()) return null;
         var rows=((PersistentState)getter.invoke(null,server)).writeNbt(new NbtCompound()).getList("tables",10);
-        if(rows.size()>256) return false;
+        if(rows.size()>256) return null;
         ArcadeVenue found=null;
         for(int i=0;i<rows.size();i++){
             var row=rows.getCompound(i);
             if(!row.containsUuid("id") || !markerId.equals(row.getUuid("id"))) continue;
-            if(found!=null || !row.contains("base",4)) return false;
+            if(found!=null || !row.contains("base",4)) return null;
             var base=BlockPos.fromLong(row.getLong("base"));
             found=new ArcadeVenue(markerId,row.getString("dimension"),base.getX(),base.getY(),base.getZ(),
                     row.getString("game"),row.getString("skin"));
@@ -140,7 +205,7 @@ final class WorldCounters {
         var base=BlockPos.ofFloored(marker.getX(),marker.getY()-0.125,marker.getZ());
         String dim=marker.getWorld().getRegistryKey().getValue().toString();
         return found!=null && found.matches(service,dim,base.getX(),base.getY(),base.getZ(),marker.getCommandTags())
-                && sameSite(marker,dim,found.x(),found.y(),found.z());
+                && sameSite(marker,dim,found.x(),found.y(),found.z())?found:null;
     }
     private static Optional<String> key(InteractionEntity marker,String prefix) {
         var tags=marker.getCommandTags().stream().filter(t->t.startsWith(prefix)).limit(2).toList();

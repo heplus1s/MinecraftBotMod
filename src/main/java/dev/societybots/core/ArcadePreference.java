@@ -11,8 +11,19 @@ public final class ArcadePreference {
                              int protectedPoints, int remainingBudget, int sessionCost, long tick,
                              long nextAllowedTick) {}
 
-    public static boolean consider(ResidentTraits traits, Conditions c, int roll) {
+    /** Battles, wallets and payouts are unrelated; only completed arcade rounds grow this preference. */
+    public static int learnedGreed(ResidentTraits traits, long completedRounds) {
         Objects.requireNonNull(traits);
+        if (completedRounds < 0) throw new IllegalArgumentException("completedRounds");
+        return Math.min(100, traits.greed() + 2 * (int)Math.min(50, completedRounds));
+    }
+
+    public static boolean consider(ResidentTraits traits, Conditions c, int roll) {
+        return consider(traits, c, roll, 0);
+    }
+
+    public static boolean consider(ResidentTraits traits, Conditions c, int roll, long completedRounds) {
+        int greed = learnedGreed(traits, completedRounds);
         Objects.requireNonNull(c);
         if (roll < 0 || roll >= 100) throw new IllegalArgumentException("roll");
         if (!c.enabled() || !c.autonomous() || !c.ownerApproved() || !c.reachableTable() || c.urgentTask()
@@ -22,6 +33,6 @@ public final class ArcadePreference {
         }
         return c.sessionCost() <= c.remainingBudget()
                 && c.sessionCost() <= c.availablePoints() - c.protectedPoints()
-                && roll < traits.greed();
+                && roll < greed;
     }
 }

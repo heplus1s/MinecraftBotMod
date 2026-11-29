@@ -50,6 +50,11 @@ public final class BotMarket {
         }
     }
     public record Conversion(Listing sold, Employment contract) {}
+    /** Current release: voluntary listing needs independent status and affirmative resident consent, not a debt gate. */
+    public static Optional<Listing> voluntaryOffer(UUID id, Employment current, boolean botChoosesToList, BigDecimal price) {
+        if (!botChoosesToList || current==null || current.scheme()!=Employment.Scheme.INDEPENDENT) return Optional.empty();
+        return Optional.of(new Listing(id,current.bot(),null,price,Stage.LISTED,null));
+    }
     /** Trusted worker scheduler calls this with the bot's own affirmative decision and fresh debt evidence. */
     public static Optional<Listing> voluntaryOffer(UUID id, Employment current, Hardship hardship,
                                                     int overdueMinimum, boolean botChoosesToList, BigDecimal price) {

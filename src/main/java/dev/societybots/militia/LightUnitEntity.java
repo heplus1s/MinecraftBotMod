@@ -1,0 +1,1552 @@
+package dev.societybots.militia;
+
+import dev.societybots.fabric.BlueprintProjects;
+import dev.societybots.fabric.CombatArms;
+import dev.societybots.fabric.CombatBoundary;
+import dev.societybots.fabric.LandAuthority;
+import dev.societybots.fabric.LightBuyerAccess;
+import dev.societybots.fabric.LightWork;
+import dev.societybots.fabric.QuickWarOrders;
+import dev.societybots.fabric.VillageSettlements;
+import dev.societybots.fabric.WarSkirmishes;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.OptionalLong;
+import java.util.UUID;
+import java.util.function.Predicate;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.entity.BarrelBlockEntity;
+import net.minecraft.block.entity.BlockEntity;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityType;
+import net.minecraft.entity.EquipmentSlot;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.entity.LightningEntity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.Entity.RemovalReason;
+import net.minecraft.entity.ai.pathing.Path;
+import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.passive.VillagerEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.inventory.SimpleInventory;
+import net.minecraft.item.HoeItem;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.Text;
+import net.minecraft.util.ActionResult;
+import net.minecraft.util.Hand;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.village.VillagerData;
+import net.minecraft.village.VillagerProfession;
+import net.minecraft.world.World;
+
+public final class LightUnitEntity extends VillagerEntity {
+   private static final String DATA = "societybots:light_unit_v1";
+   private static final String LEGACY_ID = "societybots:light_worker";
+   private int appearance;
+   private UUID boundContract;
+   private UUID blueprintCargo;
+   private UUID haulOrderer;
+   private int blueprintBlocked;
+   private BlockPos blueprintGoal;
+   private LightUnitRecord.Status campaign = LightUnitRecord.Status.OWNED;
+   private boolean carrying;
+   private boolean deathSettled;
+   private long truceUntil;
+   private long nextStrike;
+   private WorkerWork.Kind kind = WorkerWork.Kind.IDLE;
+   private BlockPos camp;
+   private BlockPos source;
+   private BlockPos target;
+   private BlockPos food;
+   private BlockPos pathGoal;
+   private int hunger = 20;
+   private int effort;
+   private int cell;
+   private int next;
+   private int nextPath;
+   private final SimpleInventory supplies = new SimpleInventory(8);
+   private final SimpleInventory cargo = new SimpleInventory(9);
+   private WorkerWork.State state = WorkerWork.State.IDLE;
+   private boolean resting;
+   private boolean fetchSeed;
+   private boolean escorting;
+   private boolean combatPath;
+
+   public LightUnitEntity(ServerWorld var1) {
+      super(EntityType.VILLAGER, var1);
+      this.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED).setBaseValue(0.26);
+      this.setCanPickUpLoot(false);
+   }
+
+   public static LightUnitEntity restore(ServerWorld var0, NbtCompound var1) {
+      String var2 = var1.getString("id");
+      if (!var1.containsUuid("UUID")) {
+         return null;
+      } else {
+         if ("societybots:light_worker".equals(var2)) {
+            if (!var1.containsUuid("WorkContract")) {
+               return null;
+            }
+         } else if (!"minecraft:villager".equals(var2)
+            || !var1.contains("societybots:light_unit_v1", 10)
+            || !var1.getCompound("societybots:light_unit_v1").containsUuid("WorkContract")) {
+            return null;
+         }
+
+         LightUnitEntity var3 = new LightUnitEntity(var0);
+         var3.readNbt(var1);
+         return var3;
+      }
+   }
+
+   @Override
+   protected void initGoals() {
+   }
+
+   @Override
+   protected void mobTick() {
+   }
+
+   @Override
+   public boolean canBreed() {
+      return false;
+   }
+
+   @Override
+   public boolean isReadyToBreed() {
+      return false;
+   }
+
+   @Override
+   public boolean canUsePortals() {
+      return false;
+   }
+
+   @Override
+   public void onStruckByLightning(ServerWorld world, LightningEntity lightning) {
+      this.damage(this.getDamageSources().lightningBolt(), 5.0F);
+   }
+
+   public int appearance() {
+      return this.appearance;
+   }
+
+   public LightUnitRecord.Status campaignStatus() {
+      return this.campaign;
+   }
+
+   int satiety() {
+      return this.hunger;
+   }
+
+   public boolean needsFood() {
+      return this.hunger < 5 || this.state == WorkerWork.State.NO_FOOD;
+   }
+
+   public boolean workStopped() {
+      return this.state == WorkerWork.State.NO_ACCESS
+         || this.state == WorkerWork.State.UNAVAILABLE
+         || this.state == WorkerWork.State.BLOCKED
+         || this.state == WorkerWork.State.HURT;
+   }
+
+   boolean leisureReady() {
+      return this.isAlive()
+         && this.getHealth() >= this.getMaxHealth() * 0.7F
+         && this.hunger >= 12
+         && !this.resting
+         && this.getTarget() == null
+         && this.blueprintGoal == null
+         && !this.busyCargo()
+         && (this.campaign == LightUnitRecord.Status.FREE_CIVILIAN || this.campaign == LightUnitRecord.Status.OWNED && this.kind == WorkerWork.Kind.IDLE);
+   }
+
+   public UUID unitId() {
+      return this.getUuid();
+   }
+
+   public boolean canPromoteToFormal() {
+      return LightUnitLedger.canPromoteToFormal();
+   }
+
+   boolean assignOwner(UUID var1, BlockPos var2) {
+      return this.assignOwnedRole(var1, var2, LightUnitLedger.Kind.WORKER);
+   }
+
+   boolean assignOwnedRole(UUID var1, BlockPos var2, LightUnitLedger.Kind var3) {
+      if (this.boundContract == null && var1 != null && this.getServer() != null && LightUnitEconomy.register(this.getServer(), this.unitId(), var1, var3)) {
+         LightUnitLedger.Unit var4 = LightUnitEconomy.unit(this.getServer(), this.unitId());
+         if (var4 == null) {
+            return false;
+         } else {
+            this.camp = var2.toImmutable();
+            this.boundContract = var4.contract();
+            if (var3 == LightUnitLedger.Kind.WORKER) {
+               this.supplies.setStack(0, new ItemStack(Items.WOODEN_HOE));
+            }
+
+            this.setPersistent();
+            this.setCustomName(Text.literal(var3 == LightUnitLedger.Kind.SOLDIER ? "领地卫兵" : "领地工人"));
+            return true;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   boolean becomeCivilian() {
+      if (this.boundContract == null && this.getServer() != null && LightUnitEconomy.registerCivilian(this.getServer(), this.unitId())) {
+         LightUnitLedger.Unit var1 = LightUnitEconomy.unit(this.getServer(), this.unitId());
+         if (var1 == null) {
+            return false;
+         } else {
+            this.refreshContract(var1);
+            this.setPersistent();
+            this.setCustomName(Text.literal("自由工人"));
+            return true;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   boolean cancelNew() {
+      return this.getServer() != null && LightUnitEconomy.unregisterNew(this.getServer(), this.unitId());
+   }
+
+   void refreshContract(LightUnitLedger.Unit var1) {
+      LightUnitRecord.Status var2 = var1.campaign().status();
+      if (!var1.contract().equals(this.boundContract) || var2 != this.campaign) {
+         LightUnitRecord.Status var3 = this.campaign;
+         this.boundContract = var1.contract();
+         this.haulOrderer = null;
+         this.campaign = var2;
+         this.kind = WorkerWork.Kind.IDLE;
+         this.camp = null;
+         this.source = null;
+         this.target = null;
+         this.food = null;
+         this.cell = 0;
+         this.fetchSeed = false;
+         this.setTarget(null);
+         if (var3 != this.campaign) {
+            if (this.hostile()) {
+               ItemStack var4 = this.getMainHandStack();
+               if (!var4.isEmpty() && !this.carrying) {
+                  ItemStack var5 = this.supplies.addStack(var4);
+                  if (!var5.isEmpty()) {
+                     this.dropStack(var5);
+                  }
+               }
+
+               this.equipStack(EquipmentSlot.MAINHAND, new ItemStack(this.campaign == LightUnitRecord.Status.BANDIT ? Items.STONE_SWORD : Items.WOODEN_SWORD));
+               this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 0.0F);
+            } else if (var3 == LightUnitRecord.Status.DESERTER || var3 == LightUnitRecord.Status.BANDIT) {
+               this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+               this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 0.085F);
+            }
+         }
+
+         this.pause(statusText(this.campaign));
+         this.repaint();
+      }
+   }
+
+   private static WorkerWork.State statusText(LightUnitRecord.Status var0) {
+      return switch (var0) {
+         case OWNED -> WorkerWork.State.IDLE;
+         case FREE_CIVILIAN -> WorkerWork.State.FREE;
+         case DESERTER -> WorkerWork.State.DESERTED;
+         case BANDIT -> WorkerWork.State.BANDIT;
+         case CAPTURED -> WorkerWork.State.SURRENDER;
+         case DEAD -> WorkerWork.State.UNAVAILABLE;
+      };
+   }
+
+   private void repaint() {
+      byte var1 = switch (this.campaign) {
+         case OWNED -> {
+            switch (this.kind) {
+               case IDLE:
+                  yield 0;
+               case FARM:
+                  yield 1;
+               case HAUL:
+                  yield 2;
+               default:
+                  throw new IncompatibleClassChangeError();
+            }
+         }
+         case FREE_CIVILIAN -> 0;
+         case DESERTER -> 3;
+         case BANDIT -> 4;
+         case CAPTURED -> 5;
+         case DEAD -> 0;
+      };
+      this.setAppearance(var1);
+   }
+
+   private void setAppearance(int var1) {
+      this.appearance = var1;
+
+      VillagerProfession var2 = switch (var1) {
+         case 1 -> VillagerProfession.FARMER;
+         case 2 -> VillagerProfession.MASON;
+         case 3 -> VillagerProfession.TOOLSMITH;
+         case 4 -> VillagerProfession.WEAPONSMITH;
+         case 5 -> VillagerProfession.NITWIT;
+         default -> VillagerProfession.NONE;
+      };
+      VillagerData var3 = this.getVillagerData();
+      if (var3.getProfession() != var2) {
+         this.setVillagerData(var3.withProfession(var2));
+      }
+   }
+
+   boolean belongs(UUID var1) {
+      LightUnitLedger.Unit var2 = LightUnitEconomy.unit(this.getServer(), this.unitId());
+      return var1 != null && var2 != null && var1.equals(var2.owner());
+   }
+
+   private boolean hostile() {
+      return this.campaign == LightUnitRecord.Status.DESERTER || this.campaign == LightUnitRecord.Status.BANDIT;
+   }
+
+   boolean canNegotiate(ServerPlayerEntity var1) {
+      return this.hostile() && this.getTarget() == null && this.getServer() != null
+         ? this.getServer().getOverworld().getTime() >= this.truceUntil && var1.squaredDistanceTo(this) <= 576.0
+         : false;
+   }
+
+   boolean busyCargo() {
+      return this.carrying || !this.cargo.isEmpty();
+   }
+
+   int addFood(ItemStack var1) {
+      if (var1 != null && !var1.isEmpty() && var1.isFood()) {
+         ItemStack var2 = this.supplies.addStack(var1.copy());
+         int var3 = var1.getCount() - var2.getCount();
+         var1.decrement(var3);
+         return var3;
+      } else {
+         return 0;
+      }
+   }
+
+   @Override
+   public boolean cannotDespawn() {
+      return true;
+   }
+
+   @Override
+   public ActionResult interactMob(PlayerEntity player, Hand hand) {
+      if (hand != Hand.MAIN_HAND) {
+         return ActionResult.PASS;
+      } else if (player instanceof ServerPlayerEntity var3) {
+         if (player.isSpectator()) {
+            return ActionResult.PASS;
+         } else {
+            boolean var4 = this.belongs(player.getUuid());
+            LightUnitLedger.Unit var5 = LightUnitEconomy.unit(this.getServer(), this.unitId());
+            if (var5 == null) {
+               return ActionResult.CONSUME;
+            } else if (!var4 && var5 != null && var5.funding() == LightUnitLedger.Funding.PERSONAL_BOT && var5.owner() != null) {
+               player.sendMessage(Text.literal("小的只听 " + LightBuyerAccess.registeredName(this.getServer(), var5.owner()) + " 大人调遣。"), false);
+               return ActionResult.CONSUME;
+            } else {
+               boolean var6 = LightUnitEconomy.listed(this) || LightUnitEconomy.recruitable(var3, this);
+               if (!var4 && !var6) {
+                  player.sendMessage(Text.literal(this.statusLine()), false);
+                  return ActionResult.CONSUME;
+               } else {
+                  ItemStack var7 = player.getStackInHand(hand);
+                  if (var4 && var7.isFood()) {
+                     int var14 = this.addFood(var7);
+                     player.sendMessage(Text.literal(var14 > 0 ? "多谢东家，带上 " + var14 + " 份干粮。" : "粮袋装满了，东家。"), false);
+                     return ActionResult.CONSUME;
+                  } else if (var4
+                     && var5.kind() == LightUnitLedger.Kind.SOLDIER
+                     && var5.campaign().status() == LightUnitRecord.Status.OWNED
+                     && !var5.listed()
+                     && var5.sale() == null
+                     && var5.campaign().departingTo() == null
+                     && player.isSneaking()
+                     && var7.isEmpty()
+                     && !this.busyCargo()
+                     && CombatArms.weapon(this.getMainHandStack())
+                     && !WarSkirmishes.controlsLight(var3.getServerWorld(), this.unitId())) {
+                     ItemStack var13 = this.getMainHandStack();
+                     if (var3.getInventory().insertStack(var13) && var13.isEmpty()) {
+                        this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                     }
+
+                     player.sendMessage(Text.literal(var13.isEmpty() ? "武器已交还。" : "背包无空位，武器暂留。"), false);
+                     return ActionResult.CONSUME;
+                  } else if (var4
+                     && var5 != null
+                     && var5.kind() == LightUnitLedger.Kind.SOLDIER
+                     && var5.campaign().status() == LightUnitRecord.Status.OWNED
+                     && !var5.listed()
+                     && var5.sale() == null
+                     && var5.campaign().departingTo() == null
+                     && CombatArms.weapon(var7)
+                     && !this.busyCargo()
+                     && this.getMainHandStack().isEmpty()) {
+                     this.equipStack(EquipmentSlot.MAINHAND, var7.split(1));
+                     this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
+                     player.sendMessage(Text.literal("已收下武器。远程武器需要另备弹药。"), false);
+                     return ActionResult.CONSUME;
+                  } else if (var4
+                     && var5.kind() == LightUnitLedger.Kind.SOLDIER
+                     && var5.campaign().status() == LightUnitRecord.Status.OWNED
+                     && !var5.listed()
+                     && var5.sale() == null
+                     && var5.campaign().departingTo() == null
+                     && CombatArms.supply(var7)) {
+                     ItemStack var12 = var7.copyWithCount(Math.min(var7.getCount(), 16));
+                     int var15 = var12.getCount() - this.supplies.addStack(var12).getCount();
+                     var7.decrement(var15);
+                     player.sendMessage(Text.literal(var15 > 0 ? "已收下 " + var15 + " 份军需。" : "军需袋装满了。"), false);
+                     return ActionResult.CONSUME;
+                  } else if (var4 && var7.getItem() instanceof HoeItem && !this.busyCargo() && this.getMainHandStack().isEmpty()) {
+                     ItemStack var11 = var7.split(1);
+                     this.equipStack(EquipmentSlot.MAINHAND, var11);
+                     this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
+                     player.sendMessage(Text.literal("锄头收下了，东家。"), false);
+                     return ActionResult.CONSUME;
+                  } else {
+                     WorkerNetwork.select(var3, this);
+                     LightUnitArcade.Progress var8 = LightUnitArcade.read(this);
+                     int var9 = var8.learnedGreed().orElse(var8.baseGreed());
+                     OptionalLong var10 = var8.verifiedRounds();
+                     player.sendMessage(
+                        Text.literal(
+                           this.statusLine()
+                              + " 饱食 "
+                              + this.hunger
+                              + "/20，生命 "
+                              + Math.round(this.getHealth())
+                              + "/20，贪婪 "
+                              + var9
+                              + (var10.isPresent() ? "，已结算 " + var10.getAsLong() + " 局" : "")
+                              + "。"
+                        ),
+                        false
+                     );
+                     WorkerNetwork.openFromUnit(var3);
+                     return ActionResult.CONSUME;
+                  }
+               }
+            }
+         }
+      } else {
+         return ActionResult.SUCCESS;
+      }
+   }
+
+   public String statusLine() {
+      MinecraftServer var1 = this.getServer();
+      LightUnitLedger.Unit var2 = LightUnitEconomy.unit(var1, this.unitId());
+      return var2 == null
+            || var2.retry() <= 0 && !var2.due(var1.getOverworld().getTime())
+            || this.state != WorkerWork.State.WORKING && this.state != WorkerWork.State.IDLE
+         ? this.state.line()
+         : WorkerWork.State.WAGE_DUE.line();
+   }
+
+   @Override
+   public void tick() {
+      World var2;
+      if ((var2 = this.getWorld()) instanceof ServerWorld) {
+         ServerWorld var1 = (ServerWorld)var2;
+         if (WarSkirmishes.controlsLight(var1, this.unitId()) && !QuickWarOrders.lightsHavePath(var1, this.unitId())) {
+            this.warStop();
+         }
+      }
+
+      World var4;
+      if ((var4 = this.getWorld()) instanceof ServerWorld) {
+         ServerWorld var3 = (ServerWorld)var4;
+         if ((this.escorting || this.combatPath) && !this.guardPath(var3)) {
+            this.setTarget(null);
+            this.stopWalking();
+            this.combatPath = false;
+            this.state = WorkerWork.State.NO_ACCESS;
+         }
+      }
+
+      super.tick();
+      World var6;
+      if ((var6 = this.getWorld()) instanceof ServerWorld) {
+         ServerWorld var5 = (ServerWorld)var6;
+         if (this.isAlive()) {
+            if (this.next == 0) {
+               this.next = this.age + 20 + Math.floorMod(this.unitId().hashCode(), 24);
+            }
+
+            if (this.age < this.next) {
+               return;
+            }
+
+            this.next = this.age + 20;
+            LightUnitLedger.Unit var7 = LightUnitEconomy.unit(var5.getServer(), this.unitId());
+            if (var7 == null) {
+               LightUnitArcade.cancel(this);
+               if (LightUnitEconomy.isDead(var5.getServer(), this.unitId())) {
+                  this.discard();
+               } else {
+                  this.pause(WorkerWork.State.UNAVAILABLE);
+               }
+
+               return;
+            }
+
+            this.refreshContract(var7);
+            this.repaint();
+            if (!var7.listed() && var7.sale() == null && var7.campaign().departingTo() == null) {
+               if (this.hunger < 12) {
+                  this.eatPacked();
+               }
+
+               if (QuickWarOrders.controlsLight(var5, this.unitId())) {
+                  LightUnitArcade.cancel(this);
+                  this.setTarget(null);
+                  this.escorting = false;
+                  this.combatPath = false;
+                  this.state = WorkerWork.State.WORKING;
+                  return;
+               }
+
+               if (WarSkirmishes.controlsLight(var5, this.unitId())) {
+                  LightUnitArcade.cancel(this);
+                  this.warStop();
+                  this.state = WorkerWork.State.WORKING;
+                  return;
+               }
+
+               if (this.campaign == LightUnitRecord.Status.OWNED
+                  && var7.kind() == LightUnitLedger.Kind.WORKER
+                  && this.kind == WorkerWork.Kind.IDLE
+                  && (this.blueprintCargo != null || !this.busyCargo())
+                  && this.blueprintStep(var5, var7.owner())) {
+                  LightUnitArcade.cancel(this);
+                  return;
+               }
+
+               if (this.campaign == LightUnitRecord.Status.OWNED && this.kind == WorkerWork.Kind.IDLE && !this.busyCargo()) {
+                  BlueprintProjects.Escort var8 = BlueprintProjects.escort(var5, this.unitId(), var7.owner(), this.getBlockPos());
+                  if (var8 != null) {
+                     this.escorting = true;
+                     LightUnitArcade.cancel(this);
+                     if (!var8.stop()
+                        && this.hunger >= 5
+                        && !WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting)
+                        && CombatBoundary.corridor(var5, this.unitId(), this.getBlockPos(), var8.point())) {
+                        this.state = WorkerWork.State.WORKING;
+                        this.nearOrWalk(var5, var8.point());
+                        if (!this.guardPath(var5)) {
+                           this.pause(WorkerWork.State.NO_ACCESS);
+                        }
+                     } else {
+                        this.pause(this.hunger < 5 ? WorkerWork.State.NO_FOOD : WorkerWork.State.UNAVAILABLE);
+                     }
+
+                     return;
+                  }
+               }
+
+               if (this.escorting) {
+                  this.escorting = false;
+                  this.stopWalking();
+               }
+
+               if (this.campaign == LightUnitRecord.Status.FREE_CIVILIAN
+                  && var7.kind() == LightUnitLedger.Kind.WORKER
+                  && this.hunger >= 5
+                  && this.getHealth() >= this.getMaxHealth() * 0.7F) {
+                  if (this.homeStep(var5)) {
+                     LightUnitArcade.cancel(this);
+                     return;
+                  }
+
+                  BlockPos var9 = VillageSettlements.migrationTarget(var5, this.unitId(), this.getBlockPos());
+                  if (var9 != null && !this.near(var9) && this.loadedCorridor(var5, var9, 42.0)) {
+                     LightUnitArcade.cancel(this);
+                     this.state = WorkerWork.State.SETTLING;
+                     this.nearOrWalk(var5, var9, 42.0);
+                     return;
+                  }
+               }
+
+               if (var7.kind() == LightUnitLedger.Kind.WORKER && this.leisureReady()) {
+                  LightUnitArcade.Eligibility var10 = this.campaign == LightUnitRecord.Status.FREE_CIVILIAN
+                     ? LightUnitArcade.Eligibility.FREE
+                     : LightUnitArcade.Eligibility.OWNED_IDLE;
+                  if (LightUnitArcade.tick(this, var10, var7.owner())) {
+                     this.state = WorkerWork.State.ARCADE;
+                     return;
+                  }
+               } else {
+                  LightUnitArcade.cancel(this);
+               }
+
+               if (this.campaign != LightUnitRecord.Status.OWNED) {
+                  this.campaignStep(var5, var7.owner());
+                  return;
+               }
+
+               if (var7.kind() != LightUnitLedger.Kind.WORKER) {
+                  this.pause(WorkerWork.State.IDLE);
+                  return;
+               }
+
+               this.step(var5, var7.owner());
+               return;
+            }
+
+            LightUnitArcade.cancel(this);
+            this.setTarget(null);
+            this.pause(WorkerWork.State.TRADING);
+            return;
+         }
+      }
+   }
+
+   private boolean homeStep(ServerWorld var1) {
+      if (this.getMainHandStack().isEmpty() && !this.busyCargo()) {
+         HashMap<Item, Integer> var2 = new HashMap<>();
+
+         for (int var3 = 0; var3 < this.supplies.size(); var3++) {
+            ItemStack var4 = this.supplies.getStack(var3);
+            if (!var4.isEmpty() && !var4.hasNbt()) {
+               var2.merge(var4.getItem(), var4.getCount(), Integer::sum);
+            }
+         }
+
+         VillageSettlements.HomeStep var7 = VillageSettlements.civilianHome(var1, this.unitId(), this.getBlockPos(), var2);
+         if (var7 != null && this.loadedCorridor(var1, var7.target(), 18.0)) {
+            this.state = WorkerWork.State.WORKING;
+            if (!this.nearOrWalk(var1, var7.target(), 18.0)) {
+               return true;
+            } else {
+               for (int var8 = 0; var8 < this.supplies.size(); var8++) {
+                  ItemStack var5 = this.supplies.getStack(var8);
+                  if (var5.isOf(var7.material()) && var5.getCount() >= var7.count() && !var5.hasNbt()) {
+                     ItemStack var6 = this.supplies.removeStack(var8, var7.count());
+                     this.equipStack(EquipmentSlot.MAINHAND, var6);
+                     if (VillageSettlements.placeCivilianHome(var1, this.unitId(), var7.target(), var6)) {
+                        this.supplies.markDirty();
+                        this.spend();
+                     } else if (!var6.isEmpty()) {
+                        this.supplies.setStack(var8, var5.isEmpty() ? var6 : restoreHomeMaterial(var5, var6.getCount()));
+                     }
+
+                     this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                     break;
+                  }
+               }
+
+               return true;
+            }
+         } else {
+            return false;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   private static ItemStack restoreHomeMaterial(ItemStack var0, int var1) {
+      var0.increment(var1);
+      return var0;
+   }
+
+   public boolean blueprintAvailable(UUID var1) {
+      return this.isAlive()
+         && this.campaign == LightUnitRecord.Status.OWNED
+         && this.kind == WorkerWork.Kind.IDLE
+         && !this.busyCargo()
+         && this.getMainHandStack().isEmpty()
+         && this.belongs(var1);
+   }
+
+   public ItemStack blueprintHeld(UUID var1) {
+      return var1 != null && var1.equals(this.blueprintCargo) && this.carrying ? this.getMainHandStack().copy() : ItemStack.EMPTY;
+   }
+
+   public void blueprintEmptyBucket() {
+      ItemStack var1 = this.supplies.addStack(new ItemStack(Items.BUCKET));
+      if (!var1.isEmpty()) {
+         this.dropStack(var1);
+      }
+   }
+
+   private boolean blueprintStep(ServerWorld var1, UUID var2) {
+      BlockPos var3 = BlueprintProjects.yieldStand(var1, this, var2);
+      if (var3 != null) {
+         this.state = WorkerWork.State.WORKING;
+         if (this.pathGoal != null && !this.pathGoal.equals(var3)) {
+            this.stopWalking();
+         }
+
+         if (this.getNavigation().isIdle() && this.age >= this.nextPath && this.loadedCorridor(var1, var3, 8.0) && WorkerLand.pathBudget(var1)) {
+            this.nextPath = this.age + 20;
+            this.pathGoal = var3;
+            Path var10 = this.getNavigation().findPathTo(var3, 0);
+            if (var10 != null) {
+               this.getNavigation().startMovingAlong(var10, 0.8);
+            }
+         }
+
+         return true;
+      } else {
+         ItemStack var4 = this.blueprintCargo == null ? ItemStack.EMPTY : this.getMainHandStack();
+         BlueprintProjects.Order var5 = BlueprintProjects.order(var1, this, var2, this.blueprintCargo, var4);
+         if (var5.condition() == BlueprintProjects.Condition.NONE) {
+            this.blueprintGoal = null;
+            if (this.blueprintCargo != null) {
+               this.pause(WorkerWork.State.BLOCKED);
+               return true;
+            } else {
+               return false;
+            }
+         } else if (this.hunger < 5) {
+            this.pause(WorkerWork.State.NO_FOOD);
+            return true;
+         } else if (WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting)) {
+            this.step(var1, var2);
+            return true;
+         } else {
+            BlueprintProjects.Task var6 = var5.task();
+            if (var6 == null) {
+               this.pause(switch (var5.condition()) {
+                  case SLEEP -> WorkerWork.State.UNAVAILABLE;
+                  case DENIED -> WorkerWork.State.NO_ACCESS;
+                  case NO_STOCK, BLOCKED -> WorkerWork.State.BLOCKED;
+                  default -> WorkerWork.State.WORKING;
+               });
+               this.blueprintGoal = null;
+               return true;
+            } else {
+               this.state = WorkerWork.State.WORKING;
+               this.setAppearance(2);
+               BlockPos var7 = var6.pos();
+               if (!var7.equals(this.blueprintGoal)) {
+                  this.blueprintGoal = var7;
+                  this.blueprintBlocked = 0;
+               }
+
+               if (!WorkerLand.loaded(var1, var7) || !this.blueprintCorridor(var1, var7)) {
+                  this.pause(WorkerWork.State.UNAVAILABLE);
+                  return true;
+               } else if (!this.nearOrWalk(var1, var7)) {
+                  if (++this.blueprintBlocked >= 9) {
+                     this.pause(WorkerWork.State.BLOCKED);
+                     BlueprintProjects.routeBlocked(var1, var6);
+                  }
+
+                  return true;
+               } else {
+                  boolean var8 = BlueprintProjects.isBox(var1, var6);
+                  if (!var6.deliver() && var8) {
+                     if (var4.isEmpty()) {
+                        ItemStack var9 = BlueprintProjects.take(var1, this, var2, var6);
+                        if (!var9.isEmpty()) {
+                           this.equipStack(EquipmentSlot.MAINHAND, var9);
+                           this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
+                           this.carrying = true;
+                           this.blueprintCargo = var6.project();
+                           this.spend();
+                           this.blueprintBlocked = 0;
+                        }
+                     }
+                  } else if (!var4.isEmpty() && BlueprintProjects.act(var1, this, var2, var6, var4)) {
+                     if (var4.isEmpty()) {
+                        this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+                        this.carrying = false;
+                        this.blueprintCargo = null;
+                     }
+
+                     this.spend();
+                     this.blueprintBlocked = 0;
+                  } else if (++this.blueprintBlocked >= 3) {
+                     this.pause(WorkerWork.State.BLOCKED);
+                     BlueprintProjects.routeBlocked(var1, var6);
+                  }
+
+                  return true;
+               }
+            }
+         }
+      }
+   }
+
+   private boolean blueprintCorridor(ServerWorld var1, BlockPos var2) {
+      return this.loadedCorridor(var1, var2, 26.0);
+   }
+
+   private boolean loadedCorridor(ServerWorld var1, BlockPos var2, double var3) {
+      BlockPos var5 = this.getBlockPos();
+      if (!var2.isWithinDistance(this.getPos(), var3)) {
+         return false;
+      } else {
+         for (int var6 = Math.min(var5.getX(), var2.getX()) >> 4; var6 <= Math.max(var5.getX(), var2.getX()) >> 4; var6++) {
+            for (int var7 = Math.min(var5.getZ(), var2.getZ()) >> 4; var7 <= Math.max(var5.getZ(), var2.getZ()) >> 4; var7++) {
+               if (!var1.getChunkManager().isChunkLoaded(var6, var7)) {
+                  return false;
+               }
+            }
+         }
+
+         return true;
+      }
+   }
+
+   private void campaignStep(ServerWorld var1, UUID var2) {
+      this.state = statusText(this.campaign);
+      if (this.campaign == LightUnitRecord.Status.CAPTURED) {
+         this.setTarget(null);
+         this.stopWalking();
+      } else {
+         long var3 = var1.getServer().getOverworld().getTime();
+         if (this.hostile() && var2 == null) {
+            if (var1.getClosestPlayer(
+               this.getX(),
+               this.getY(),
+               this.getZ(),
+               6.0,
+               var2x -> var2x instanceof ServerPlayerEntity var3x
+                  && this.validCampaignVictim(var3x)
+                  && CombatBoundary.corridor(var1, this.unitId(), this.getBlockPos(), var3x.getBlockPos())
+            ) instanceof ServerPlayerEntity var6) {
+               this.setTarget(var6);
+               this.truceUntil = var3 + 100L;
+               if (this.squaredDistanceTo(var6) <= 4.0 && this.canSee(var6)) {
+                  if (var3 >= this.nextStrike) {
+                     this.nextStrike = var3 + 20L;
+                     this.tryAttack(var6);
+                  }
+               } else if (WorkerLand.loaded(var1, var6.getBlockPos()) && this.age >= this.nextPath && WorkerLand.pathBudget(var1)) {
+                  this.nextPath = this.age + 40;
+                  this.combatPath = true;
+                  this.getNavigation().startMovingTo(var6, 1.0);
+                  if (!this.guardPath(var1)) {
+                     this.pause(WorkerWork.State.NO_ACCESS);
+                     this.setTarget(null);
+                     this.combatPath = false;
+                  }
+               }
+
+               return;
+            }
+
+            if (this.getTarget() != null || this.combatPath) {
+               this.setTarget(null);
+               this.stopWalking();
+               this.combatPath = false;
+            }
+         }
+
+         if (Math.floorMod(this.age + this.unitId().hashCode(), 100) < 20) {
+            BlockPos var7 = this.getBlockPos()
+               .add(Math.floorMod(this.unitId().hashCode() + this.age, 7) - 3, 0, Math.floorMod(this.unitId().hashCode() - this.age, 7) - 3);
+            if (this.hostile()) {
+               if (CombatBoundary.corridor(var1, this.unitId(), this.getBlockPos(), var7)) {
+                  this.combatPath = true;
+                  this.nearOrWalk(var1, var7);
+                  if (!this.guardPath(var1)) {
+                     this.pause(WorkerWork.State.NO_ACCESS);
+                  }
+               }
+            } else if (WorkerLand.loaded(var1, var7)) {
+               this.nearOrWalk(var1, var7);
+            }
+         }
+      }
+   }
+
+   private boolean validCampaignVictim(ServerPlayerEntity var1) {
+      return var1.isAlive() && !var1.isSpectator() && !var1.isCreative() && var1.getWorld() == this.getWorld();
+   }
+
+   public UUID warContract(UUID var1) {
+      LightUnitLedger.Unit var2 = LightUnitEconomy.unit(this.getServer(), this.unitId());
+      return var2 != null
+            && var2.kind() == LightUnitLedger.Kind.SOLDIER
+            && var1.equals(var2.owner())
+            && this.warReady()
+            && !var2.listed()
+            && var2.sale() == null
+            && var2.campaign().departingTo() == null
+            && var2.campaign().status() == LightUnitRecord.Status.OWNED
+         ? var2.contract()
+         : null;
+   }
+
+   public ItemStack combatAmmo(Predicate<ItemStack> var1) {
+      for (int var2 = 0; var2 < this.supplies.size(); var2++) {
+         ItemStack var3 = this.supplies.getStack(var2);
+         if (!var3.isEmpty() && var1.test(var3)) {
+            return var3;
+         }
+      }
+
+      return ItemStack.EMPTY;
+   }
+
+   public boolean warReady() {
+      return this.isAlive()
+         && this.campaign == LightUnitRecord.Status.OWNED
+         && !this.busyCargo()
+         && this.hunger >= 5
+         && !WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting)
+         && CombatArms.weapon(this.getMainHandStack());
+   }
+
+   public void warStop() {
+      this.setTarget(null);
+      this.getNavigation().stop();
+      this.combatPath = false;
+   }
+
+   public boolean warHit(LivingEntity var1) {
+      if (WarSkirmishes.mayLightStrike(this, var1) && this.warReady() && this.canSee(var1) && !(this.squaredDistanceTo(var1) > 4.0)) {
+         ItemStack var2 = this.getMainHandStack();
+         float var3 = !var2.isOf(Items.WOODEN_SWORD) && !var2.isOf(Items.GOLDEN_SWORD)
+            ? (
+               var2.isOf(Items.STONE_SWORD)
+                  ? 5.0F
+                  : (var2.isOf(Items.IRON_SWORD) ? 6.0F : (var2.isOf(Items.DIAMOND_SWORD) ? 7.0F : (var2.isOf(Items.NETHERITE_SWORD) ? 8.0F : 5.0F)))
+            )
+            : 4.0F;
+         return CombatArms.meleeHit(this, var1, var3);
+      } else {
+         return false;
+      }
+   }
+
+   @Override
+   public boolean tryAttack(Entity target) {
+      World var3;
+      if ((var3 = this.getWorld()) instanceof ServerWorld) {
+         ServerWorld var2 = (ServerWorld)var3;
+         if (WarSkirmishes.controlsLight(var2, this.unitId()) || QuickWarOrders.controlsLight(var2, this.unitId())) {
+            return false;
+         }
+      }
+
+      LightUnitLedger.Unit var4 = LightUnitEconomy.unit(this.getServer(), this.unitId());
+      if (var4 != null && !var4.listed() && var4.sale() == null && var4.campaign().departingTo() == null) {
+         boolean var5 = var4.campaign().hostile() && var4.owner() == null;
+         if (var4.campaign().status() != LightUnitRecord.Status.OWNED && !var5) {
+            return false;
+         } else {
+            World var7;
+            if ((var7 = this.getWorld()) instanceof ServerWorld) {
+               ServerWorld var6 = (ServerWorld)var7;
+               if (CombatBoundary.target(this, target, var5)
+                  && CombatBoundary.corridor(var6, this.unitId(), this.getBlockPos(), target.getBlockPos())
+                  && !(this.squaredDistanceTo(target) > 4.0)
+                  && this.canSee(target)) {
+                  ItemStack var8 = this.getMainHandStack();
+                  float var9 = var8.isOf(Items.STONE_SWORD) ? 5.0F : (var8.isOf(Items.WOODEN_SWORD) ? 4.0F : 3.0F);
+                  return target instanceof LivingEntity var10 && CombatBoundary.meleeWeapon(var8)
+                     ? CombatArms.meleeHit(this, var10, var9)
+                     : target.damage(this.getDamageSources().mobAttack(this), var9);
+               }
+            }
+
+            return false;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   @Override
+   public boolean damage(DamageSource source, float amount) {
+      World var4;
+      if ((var4 = this.getWorld()) instanceof ServerWorld) {
+         ServerWorld var3 = (ServerWorld)var4;
+         Entity var6;
+         if ((var6 = source.getAttacker()) instanceof ServerPlayerEntity) {
+            ServerPlayerEntity var5 = (ServerPlayerEntity)var6;
+            if (!(amount <= 0.0F)) {
+               LightUnitLedger.Unit var7 = LightUnitEconomy.unit(var3.getServer(), this.unitId());
+               if (var7 == null) {
+                  return super.damage(source, amount);
+               }
+
+               if (var7.campaign().status() == LightUnitRecord.Status.CAPTURED) {
+                  return false;
+               }
+
+               if (var7.kind() == LightUnitLedger.Kind.SOLDIER
+                  && var7.owner() != null
+                  && this.getHealth() - amount <= 4.0F
+                  && LightUnitEconomy.captureMilitary(var3, this, var5)) {
+                  this.setHealth(4.0F);
+                  this.setTarget(null);
+                  this.stopWalking();
+                  return true;
+               }
+
+               if (var7.campaign().hostile() && var7.sale() == null && !var5.isCreative() && !var5.isSpectator()) {
+                  this.truceUntil = var3.getServer().getOverworld().getTime() + 100L;
+                  boolean var8 = super.damage(source, Math.min(amount, Math.max(0.0F, this.getHealth() - 4.0F)));
+                  if (this.getHealth() <= 4.001F && this.isAlive() && LightUnitEconomy.capture(var3, this, var5)) {
+                     this.setHealth(Math.max(this.getHealth(), 4.0F));
+                     this.setTarget(null);
+                     this.stopWalking();
+                     return true;
+                  }
+
+                  return var8;
+               }
+
+               return super.damage(source, amount);
+            }
+         }
+      }
+
+      return super.damage(source, amount);
+   }
+
+   private boolean guardPath(ServerWorld var1) {
+      BlockPos var2 = this.getBlockPos();
+      if (!CombatBoundary.safe(var1, this.unitId(), var2)) {
+         return false;
+      } else {
+         Path var3 = this.getNavigation().getCurrentPath();
+         if (var3 != null && !var3.isFinished()) {
+            BlockPos var4 = var3.getNodePos(var3.getCurrentNodeIndex());
+            return CombatBoundary.corridor(var1, this.unitId(), var2, var4);
+         } else {
+            return true;
+         }
+      }
+   }
+
+   private void step(ServerWorld var1, UUID var2) {
+      Predicate<BlockPos> var3 = var2x -> WorkerLand.permits(var1, this.unitId(), var2x);
+      UUID var4 = this.kind == WorkerWork.Kind.HAUL && var2 != null && var2.equals(this.haulOrderer) ? this.haulOrderer : null;
+      Predicate<BlockPos> var5 = var4 == null ? var3 : var3x -> this.haulPermit(var1, var4, var3x);
+      this.resting = WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting);
+      if (this.resting) {
+         this.state = WorkerWork.State.HURT;
+         if (this.camp != null && var3.test(this.camp) && this.nearOrWalk(var1, this.camp) && this.hunger >= 12) {
+            this.heal(1.0F);
+            this.spend();
+         } else if (this.camp == null || !var3.test(this.camp)) {
+            this.pause(WorkerWork.State.NO_ACCESS);
+         }
+      } else if (this.kind == WorkerWork.Kind.IDLE) {
+         this.pause(WorkerWork.State.IDLE);
+      } else if (!WorkerLand.loaded(var1, this.source) || !WorkerLand.loaded(var1, this.target)) {
+         this.pause(WorkerWork.State.UNAVAILABLE);
+      } else if (var5.test(this.source) && var5.test(this.target)) {
+         if (this.hunger < 5) {
+            if (this.food != null && var3.test(this.food) && this.nearOrWalk(var1, this.food)) {
+               ItemStack var6 = LightWork.take(var1, this.food, var3, ItemStack::isFood, 1);
+               if (!var6.isEmpty()) {
+                  this.addFood(var6);
+                  this.eatPacked();
+               }
+            }
+
+            if (this.hunger < 5) {
+               if (this.food != null && var3.test(this.food) && !this.near(this.food)) {
+                  this.state = WorkerWork.State.NO_FOOD;
+               } else {
+                  this.pause(WorkerWork.State.NO_FOOD);
+               }
+
+               return;
+            }
+         }
+
+         this.state = WorkerWork.State.WORKING;
+         if (this.kind == WorkerWork.Kind.FARM) {
+            this.farm(var1, var5);
+         } else if (this.kind == WorkerWork.Kind.HAUL) {
+            this.haul(var1, var5);
+         }
+      } else {
+         this.pause(WorkerWork.State.NO_ACCESS);
+      }
+   }
+
+   private void farm(ServerWorld var1, Predicate<BlockPos> var2) {
+      if (this.busyCargo()) {
+         this.deliver(var1, var2);
+      } else {
+         if (this.fetchSeed) {
+            if (!this.seedTrip(var1, var2)) {
+               return;
+            }
+
+            this.fetchSeed = false;
+            if (this.seedStack().isEmpty()) {
+               this.cell = (this.cell + 1) % 9;
+               return;
+            }
+         }
+
+         BlockPos var3 = this.source.add(this.cell % 3 - 1, 0, this.cell / 3 - 1);
+         LightWork.Crop var4 = LightWork.crop(var1, var3, var2);
+         if (var4 == LightWork.Crop.UNAVAILABLE) {
+            this.cell = (this.cell + 1) % 9;
+            this.pause(WorkerWork.State.NO_ACCESS);
+         } else if (var4 == LightWork.Crop.OTHER) {
+            this.cell = (this.cell + 1) % 9;
+         } else if (this.nearOrWalk(var1, var3)) {
+            if (var4 == LightWork.Crop.MATURE_WHEAT) {
+               List<ItemStack> var5 = LightWork.harvestWheat(var1, var3, var2, var1x -> var1x.size() <= this.cargo.size());
+               if (var5.isEmpty()) {
+                  this.cell = (this.cell + 1) % 9;
+                  return;
+               }
+
+               int var6 = 0;
+
+               for (ItemStack var7 : var5) {
+                  if (var7.isOf(Items.WHEAT_SEEDS)) {
+                     this.keepSeed(var7);
+                  }
+
+                  if (!var7.isEmpty()) {
+                     this.cargo.setStack(var6++, var7);
+                  }
+               }
+
+               if (this.getMainHandStack().getItem() instanceof HoeItem) {
+                  this.getMainHandStack().damage(1, this, var0 -> var0.sendEquipmentBreakStatus(EquipmentSlot.MAINHAND));
+               }
+
+               this.spend();
+            }
+
+            ItemStack var9 = this.seedStack();
+            if (!var9.isEmpty() && LightWork.sowWheat(var1, var3, var2, var9)) {
+               this.supplies.markDirty();
+               this.spend();
+            }
+
+            if (var4 == LightWork.Crop.EMPTY_FARMLAND && var9.isEmpty()) {
+               this.fetchSeed = true;
+            } else {
+               this.cell = (this.cell + 1) % 9;
+            }
+         }
+      }
+   }
+
+   private boolean seedTrip(ServerWorld var1, Predicate<BlockPos> var2) {
+      if (!this.nearOrWalk(var1, this.target)) {
+         return false;
+      } else {
+         ItemStack var3 = LightWork.take(var1, this.target, var2, var0 -> var0.isOf(Items.WHEAT_SEEDS), 8);
+         this.keepSeed(var3);
+         if (!var3.isEmpty()) {
+            this.cargo.setStack(0, var3);
+         }
+
+         return true;
+      }
+   }
+
+   private void haul(ServerWorld var1, Predicate<BlockPos> var2) {
+      if (this.busyCargo()) {
+         this.deliver(var1, var2);
+      } else if (this.nearOrWalk(var1, this.source) && LightWork.containerAvailable(var1, this.target, var2)) {
+         ItemStack var3 = LightWork.take(var1, this.source, var2, var0 -> true, 16);
+         if (!var3.isEmpty()) {
+            this.equipStack(EquipmentSlot.MAINHAND, var3);
+            this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
+            this.carrying = true;
+            this.spend();
+         }
+      }
+   }
+
+   private void deliver(ServerWorld var1, Predicate<BlockPos> var2) {
+      if (this.nearOrWalk(var1, this.target)) {
+         if (this.carrying) {
+            ItemStack var3 = this.getMainHandStack();
+            if (LightWork.put(var1, this.target, var2, var3) > 0) {
+               this.spend();
+            }
+
+            if (!var3.isEmpty()) {
+               this.pause(WorkerWork.State.BLOCKED);
+               return;
+            }
+
+            this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            this.carrying = false;
+         }
+
+         for (int var5 = 0; var5 < this.cargo.size(); var5++) {
+            ItemStack var4 = this.cargo.getStack(var5);
+            if (!var4.isEmpty()) {
+               if (LightWork.put(var1, this.target, var2, var4) > 0) {
+                  this.cargo.markDirty();
+                  this.spend();
+               }
+
+               if (!var4.isEmpty()) {
+                  this.pause(WorkerWork.State.BLOCKED);
+                  return;
+               }
+            }
+         }
+      }
+   }
+
+   private ItemStack seedStack() {
+      for (int var1 = 0; var1 < this.supplies.size(); var1++) {
+         if (this.supplies.getStack(var1).isOf(Items.WHEAT_SEEDS)) {
+            return this.supplies.getStack(var1);
+         }
+      }
+
+      return ItemStack.EMPTY;
+   }
+
+   private void keepSeed(ItemStack var1) {
+      if (!var1.isEmpty() && var1.isOf(Items.WHEAT_SEEDS)) {
+         ItemStack var2 = var1.copyWithCount(Math.min(var1.getCount(), 8));
+         int var3 = var2.getCount() - this.supplies.addStack(var2.copy()).getCount();
+         var1.decrement(var3);
+      }
+   }
+
+   private void eatPacked() {
+      for (int var1 = 0; var1 < this.supplies.size(); var1++) {
+         ItemStack var2 = this.supplies.getStack(var1);
+         if (!var2.isEmpty() && var2.getItem().getFoodComponent() != null) {
+            int var3 = var2.getItem().getFoodComponent().getHunger();
+            if (var3 > 0) {
+               this.supplies.removeStack(var1, 1);
+               this.supplies.markDirty();
+               this.hunger = Math.min(20, this.hunger + var3);
+               return;
+            }
+         }
+      }
+   }
+
+   private void spend() {
+      if (++this.effort >= 8) {
+         this.effort = 0;
+         this.hunger = Math.max(0, this.hunger - 1);
+      }
+   }
+
+   private void pause(WorkerWork.State var1) {
+      this.state = var1;
+      this.stopWalking();
+   }
+
+   private void stopWalking() {
+      if (!this.getNavigation().isIdle()) {
+         this.getNavigation().stop();
+      }
+
+      this.pathGoal = null;
+   }
+
+   private boolean near(BlockPos var1) {
+      return var1 != null && var1.isWithinDistance(this.getPos(), 3.2);
+   }
+
+   private boolean nearOrWalk(ServerWorld var1, BlockPos var2) {
+      return this.nearOrWalk(var1, var2, 26.0);
+   }
+
+   private boolean nearOrWalk(ServerWorld var1, BlockPos var2, double var3) {
+      if (this.near(var2)) {
+         this.stopWalking();
+         return true;
+      } else {
+         if (this.pathGoal != null && !this.pathGoal.equals(var2)) {
+            this.stopWalking();
+         }
+
+         if (var2 != null && this.loadedCorridor(var1, var2, var3) && this.getNavigation().isIdle() && this.age >= this.nextPath && WorkerLand.pathBudget(var1)
+            )
+          {
+            this.nextPath = this.age + 60;
+            this.pathGoal = var2;
+            Path var5 = this.getNavigation().findPathTo(var2, 2);
+            if (var5 != null) {
+               this.getNavigation().startMovingAlong(var5, 1.0);
+            }
+         }
+
+         return false;
+      }
+   }
+
+   boolean assignWork(ServerWorld var1, WorkerWork.Kind var2, BlockPos var3, BlockPos var4) {
+      return this.assignWork(var1, var2, var3, var4, null);
+   }
+
+   boolean assignWork(ServerWorld var1, WorkerWork.Kind var2, BlockPos var3, BlockPos var4, UUID var5) {
+      LightUnitLedger.Unit var6 = LightUnitEconomy.unit(var1.getServer(), this.unitId());
+      if (var6 != null
+         && var6.owner() != null
+         && !var6.listed()
+         && var6.campaign().departingTo() == null
+         && !this.busyCargo()
+         && !BlueprintProjects.crewAssigned(var1, this.unitId())) {
+         this.refreshContract(var6);
+         if (var2 == WorkerWork.Kind.IDLE) {
+            this.kind = var2;
+            this.haulOrderer = null;
+            this.source = null;
+            this.target = null;
+            this.pause(WorkerWork.State.IDLE);
+            this.repaint();
+            return true;
+         } else {
+            UUID var7 = var2 == WorkerWork.Kind.HAUL && var6.funding() != LightUnitLedger.Funding.PERSONAL_BOT && var6.owner().equals(var5) ? var5 : null;
+            Predicate<BlockPos> var8 = var7 == null ? var2x -> WorkerLand.permits(var1, this.unitId(), var2x) : var3x -> this.haulPermit(var1, var7, var3x);
+            if (var8.test(var3)
+               && var8.test(var4)
+               && !var3.equals(var4)
+               && var3.isWithinDistance(this.getPos(), 20.0)
+               && var4.isWithinDistance(this.getPos(), 20.0)
+               && var3.isWithinDistance(var4, 20.0)
+               && LightWork.containerAvailable(var1, var4, var8)
+               && (var2 != WorkerWork.Kind.HAUL || LightWork.containerAvailable(var1, var3, var8))) {
+               if (var2 == WorkerWork.Kind.HAUL && !this.getMainHandStack().isEmpty()) {
+                  ItemStack var11 = this.getMainHandStack();
+                  ItemStack var10 = this.supplies.addStack(var11.copy());
+                  this.equipStack(EquipmentSlot.MAINHAND, var10);
+                  if (!var10.isEmpty()) {
+                     return false;
+                  }
+               } else if (var2 == WorkerWork.Kind.FARM && this.getMainHandStack().isEmpty()) {
+                  for (int var9 = 0; var9 < this.supplies.size(); var9++) {
+                     if (this.supplies.getStack(var9).getItem() instanceof HoeItem) {
+                        this.equipStack(EquipmentSlot.MAINHAND, this.supplies.removeStack(var9, 1));
+                        this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
+                        break;
+                     }
+                  }
+               }
+
+               if (this.camp == null || !var8.test(this.camp)) {
+                  this.camp = var3.toImmutable();
+               }
+
+               if (this.camp.isWithinDistance(var3, 20.0) && this.camp.isWithinDistance(var4, 20.0)) {
+                  this.source = var3.toImmutable();
+                  this.target = var4.toImmutable();
+                  this.kind = var2;
+                  this.haulOrderer = var7;
+                  this.cell = 0;
+                  this.fetchSeed = false;
+                  this.stopWalking();
+                  this.repaint();
+                  return true;
+               } else {
+                  return false;
+               }
+            } else {
+               return false;
+            }
+         }
+      } else {
+         return false;
+      }
+   }
+
+   private boolean haulPermit(ServerWorld var1, UUID var2, BlockPos var3) {
+      return LandAuthority.mayDoExplicitWork(var1, var2, var3);
+   }
+
+   boolean assignFood(ServerWorld var1, BlockPos var2) {
+      LightUnitLedger.Unit var3 = LightUnitEconomy.unit(var1.getServer(), this.unitId());
+      if (var3 != null
+         && var3.owner() != null
+         && !var3.listed()
+         && var2 != null
+         && var2.isWithinDistance(this.getPos(), 20.0)
+         && LightWork.containerAvailable(var1, var2, var2x -> WorkerLand.permits(var1, this.unitId(), var2x))) {
+         this.food = var2.toImmutable();
+         return true;
+      } else {
+         return false;
+      }
+   }
+
+   @Override
+   public void onDeath(DamageSource damageSource) {
+      World var3;
+      if ((var3 = this.getWorld()) instanceof ServerWorld) {
+         ServerWorld var2 = (ServerWorld)var3;
+         if (!this.deathSettled && (this.getRemovalReason() == null || this.getRemovalReason() == RemovalReason.KILLED)) {
+            this.deathSettled = true;
+            LightUnitArcade.cancel(this);
+            if (!LightUnitEconomy.isDead(var2.getServer(), this.unitId())) {
+               LightUnitEconomy.queueDeath(var2, this);
+            }
+         }
+      }
+
+      super.onDeath(damageSource);
+   }
+
+   @Override
+   protected void dropInventory() {
+   }
+
+   @Override
+   protected void dropEquipment(DamageSource source, int lootingMultiplier, boolean allowDrops) {
+   }
+
+   @Override
+   protected void dropLoot(DamageSource damageSource, boolean causedByPlayer) {
+   }
+
+   void leaveRemains(ServerWorld var1) {
+      ArrayList<ItemStack> var2 = new ArrayList<>();
+
+      SimpleInventory[] var6;
+      for (SimpleInventory var3 : var6 = new SimpleInventory[]{this.supplies, this.cargo}) {
+         for (int var7 = 0; var7 < var3.size(); var7++) {
+            ItemStack var8 = var3.removeStack(var7);
+            if (!var8.isEmpty()) {
+               var2.add(var8);
+            }
+         }
+      }
+
+      for (EquipmentSlot var12 : EquipmentSlot.values()) {
+         ItemStack var23 = this.getEquippedStack(var12);
+         if (!var23.isEmpty()) {
+            this.equipStack(var12, ItemStack.EMPTY);
+            var2.add(var23);
+         }
+      }
+
+      BlockPos var13 = this.getBlockPos();
+      if (!var2.isEmpty() && LandAuthority.mayPlacePublicRemains(var1, this.unitId(), var13)) {
+         int[] var24;
+         for (int var15 : var24 = new int[]{4, 0, 1, 2, 3, 5, 6, 7, 8}) {
+            BlockPos var25 = var13.add(var15 % 3 - 1, 0, var15 / 3 - 1);
+            BlockEntity var10;
+            if (LightUnitPopulation.safeGround(var1, var25)
+               && LandAuthority.mayPlacePublicRemains(var1, this.unitId(), var25)
+               && var1.getBlockState(var25).isReplaceable()
+               && var1.getBlockEntity(var25) == null
+               && var1.setBlockState(var25, Blocks.BARREL.getDefaultState(), 3)
+               && (var10 = var1.getBlockEntity(var25)) instanceof BarrelBlockEntity) {
+               BarrelBlockEntity var9 = (BarrelBlockEntity)var10;
+               var9.setCustomName(Text.literal(this.getName().getString() + "的遗物"));
+
+               for (int var11 = 0; var11 < var2.size(); var11++) {
+                  var9.setStack(var11, (ItemStack)var2.get(var11));
+               }
+
+               var9.markDirty();
+               return;
+            }
+         }
+      }
+
+      for (ItemStack var16 : var2) {
+         ItemEntity var22 = new ItemEntity(var1, this.getX(), this.getY(), this.getZ(), var16);
+         var22.setToDefaultPickupDelay();
+         var22.setInvulnerable(true);
+         var1.spawnEntity(var22);
+      }
+   }
+
+   @Override
+   public void writeCustomDataToNbt(NbtCompound nbt) {
+      super.writeCustomDataToNbt(nbt);
+      NbtCompound var2 = new NbtCompound();
+      nbt.put("societybots:light_unit_v1", var2);
+      if (this.boundContract != null) {
+         var2.putUuid("WorkContract", this.boundContract);
+      }
+
+      if (this.blueprintCargo != null) {
+         var2.putUuid("BlueprintCargo", this.blueprintCargo);
+      }
+
+      if (this.haulOrderer != null) {
+         var2.putUuid("HaulOrderer", this.haulOrderer);
+      }
+
+      var2.putString("Campaign", this.campaign.name());
+      var2.putBoolean("Carrying", this.carrying);
+      var2.putString("Job", this.kind.name());
+      var2.putInt("Food", this.hunger);
+      var2.putInt("Effort", this.effort);
+      var2.putInt("Cell", this.cell);
+      savePos(var2, "Camp", this.camp);
+      savePos(var2, "Source", this.source);
+      savePos(var2, "Destination", this.target);
+      savePos(var2, "RationBox", this.food);
+      var2.put("Supplies", this.supplies.toNbtList());
+      var2.put("Cargo", this.cargo.toNbtList());
+   }
+
+   @Override
+   public void readCustomDataFromNbt(NbtCompound nbt) {
+      super.readCustomDataFromNbt(nbt);
+      this.setCanPickUpLoot(false);
+      this.setPersistent();
+      nbt = nbt.contains("societybots:light_unit_v1", 10) ? nbt.getCompound("societybots:light_unit_v1") : nbt;
+      this.boundContract = nbt.containsUuid("WorkContract") ? nbt.getUuid("WorkContract") : null;
+      this.haulOrderer = nbt.containsUuid("HaulOrderer") ? nbt.getUuid("HaulOrderer") : null;
+
+      try {
+         this.campaign = LightUnitRecord.Status.valueOf(nbt.getString("Campaign"));
+      } catch (IllegalArgumentException var3) {
+         this.campaign = LightUnitRecord.Status.OWNED;
+      }
+
+      this.carrying = nbt.getBoolean("Carrying") && !this.getMainHandStack().isEmpty();
+      this.blueprintCargo = this.carrying && nbt.containsUuid("BlueprintCargo") ? nbt.getUuid("BlueprintCargo") : null;
+
+      try {
+         this.kind = WorkerWork.Kind.valueOf(nbt.getString("Job"));
+      } catch (IllegalArgumentException var2) {
+         this.kind = WorkerWork.Kind.IDLE;
+      }
+
+      this.hunger = nbt.contains("Food", 3) ? Math.max(0, Math.min(20, nbt.getInt("Food"))) : 20;
+      this.effort = Math.max(0, Math.min(7, nbt.getInt("Effort")));
+      this.cell = Math.floorMod(nbt.getInt("Cell"), 9);
+      this.camp = readPos(nbt, "Camp");
+      this.source = readPos(nbt, "Source");
+      this.target = readPos(nbt, "Destination");
+      this.food = readPos(nbt, "RationBox");
+      this.supplies.readNbtList(nbt.getList("Supplies", 10));
+      this.cargo.readNbtList(nbt.getList("Cargo", 10));
+      this.repaint();
+   }
+
+   private static void savePos(NbtCompound var0, String var1, BlockPos var2) {
+      if (var2 != null) {
+         var0.putLong(var1, var2.asLong());
+      }
+   }
+
+   private static BlockPos readPos(NbtCompound var0, String var1) {
+      return var0.contains(var1, 4) ? BlockPos.fromLong(var0.getLong(var1)) : null;
+   }
+}

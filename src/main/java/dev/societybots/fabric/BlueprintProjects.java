@@ -1,0 +1,1264 @@
+package dev.societybots.fabric;
+
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import dev.societybots.militia.LightUnitEconomy;
+import dev.societybots.militia.LightUnitEntity;
+import java.io.IOException;
+import java.io.StringReader;
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.WeakHashMap;
+import java.util.Map.Entry;
+import java.util.function.Predicate;
+import net.minecraft.block.BedBlock;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.DoorBlock;
+import net.minecraft.block.TallPlantBlock;
+import net.minecraft.block.entity.LootableContainerBlockEntity;
+import net.minecraft.block.enums.BedPart;
+import net.minecraft.entity.Entity;
+import net.minecraft.fluid.Fluids;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.NbtHelper;
+import net.minecraft.nbt.NbtList;
+import net.minecraft.registry.Registries;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Text;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Direction.Type;
+import net.minecraft.world.PersistentState;
+import org.slf4j.LoggerFactory;
+
+public final class BlueprintProjects extends PersistentState {
+   private static final String KEY = "societybots_blueprint_projects";
+   private static final int MAX_CELLS = 12000;
+   private static final int MAX_PROJECTS = 24;
+   private final Map<UUID, BlueprintProjects.Project> projects = new LinkedHashMap<>();
+   private static final Map<MinecraftServer, Set<UUID>> PLANNING = new WeakHashMap<>();
+   private static final Comparator<BlueprintCatalog.Cell> BY_LAYER = Comparator.<BlueprintCatalog.Cell>comparingInt(var0 -> var0.pos().getY())
+      .thenComparingInt(var0 -> var0.pos().getX())
+      .thenComparingInt(var0 -> var0.pos().getZ());
+
+   private static BlueprintProjects get(ServerWorld var0) {
+      return var0.getPersistentStateManager().getOrCreate(BlueprintProjects::read, BlueprintProjects::new, "societybots_blueprint_projects");
+   }
+
+   static boolean plan(ServerPlayerEntity var0, ServerPlayerEntity var1, UUID var2, String var3, BlockPos var4, BlockPos var5, BlockPos var6) {
+      ServerWorld var7 = var0.getServerWorld();
+      MinecraftServer var8 = var7.getServer();
+      if (var5.equals(var6) || !var5.isWithinDistance(var6, 24.0) || !var4.isWithinDistance(var6, 24.0) || !boxes(var7, var0.getUuid(), var5, var6)) {
+         say(var0, var1.getGameProfile().getName(), "仓库与工地料箱须是不同的、已加载且有权限的单箱或木桶，彼此距不超过 24 格。");
+         return true;
+      } else if (!ConstructionWork.busy(var8, var1.getUuid()) && !WorkAssignments.busy(var8, var1.getUuid()) && !LiveWork.busy(var8, var1.getUuid())) {
+         Map var9 = BlueprintCatalog.shortlist(BlueprintCatalog.load(), var3);
+         Set var10 = PLANNING.computeIfAbsent(var8, var0x -> new HashSet<>());
+         if (!var10.add(var1.getUuid())) {
+            say(var0, var1.getGameProfile().getName(), "我正在看图，请稍候。");
+            return true;
+         } else {
+            if (!SocietyBotsMod.requestBlueprint(var1.getUuid(), var3, var9, var10x -> var8.execute(() -> {
+               var10.remove(var1.getUuid());
+               if (var8.getPlayerManager().getPlayer(var0.getUuid()) == var0 && var0.getServerWorld() == var7) {
+                  String var11 = var1.getGameProfile().getName();
+                  if (!var2.equals(ConstructionWork.foremanContract(var0, var1))) {
+                     say(var0, var11, "工头合同已变化，未开工。");
+                  } else {
+                     try {
+                        List var12 = parse(var10x, var9.keySet());
+                        List var13 = compile(var9, var12, var4, var2xxx -> LandAuthority.mayDoExplicitWork(var7, var0.getUuid(), var2xxx));
+                        add(var7, var0, var1, var2, var5, var6, var13);
+                     } catch (IllegalArgumentException var14) {
+                        say(var0, var11, "未开工：" + var14.getMessage());
+                     }
+                  }
+               }
+            }))) {
+               var10.remove(var1.getUuid());
+               say(var0, var1.getGameProfile().getName(), "动作模型未开启或正忙，未开工。");
+            }
+
+            return true;
+         }
+      } else {
+         say(var0, var1.getGameProfile().getName(), "我有活儿在手，眼下接不了新工单。");
+         return true;
+      }
+   }
+
+   static List<BlueprintCatalog.Module> parse(String response, Set<String> templates) {
+      if (response == null || response.isBlank() || response.length() > 4096) {
+         throw new IllegalArgumentException("没有有效的模块布局");
+      }
+      try (JsonReader reader = new JsonReader(new StringReader(response))) {
+         reader.setLenient(false);
+         reader.beginObject();
+         if (!reader.nextName().equals("modules")) throw new IOException();
+         reader.beginArray();
+         List<BlueprintCatalog.Module> modules = new ArrayList<>();
+         while (reader.hasNext()) {
+            if (modules.size() >= 8) throw new IOException();
+            reader.beginObject();
+            Set<String> fields = new HashSet<>();
+            String template = null;
+            String palette = "original";
+            int dx = 0, dy = 0, dz = 0, rotation = 0;
+            while (reader.hasNext()) {
+               String key = reader.nextName();
+               if (!fields.add(key)) throw new IOException();
+               switch (key) {
+                  case "templateId" -> {
+                     if (reader.peek() != JsonToken.STRING) throw new IOException();
+                     template = reader.nextString();
+                  }
+                  case "palette" -> {
+                     if (reader.peek() != JsonToken.STRING) throw new IOException();
+                     palette = reader.nextString();
+                  }
+                  case "dx" -> dx = integer(reader, 32);
+                  case "dy" -> dy = integer(reader, 16);
+                  case "dz" -> dz = integer(reader, 32);
+                  case "rotation" -> rotation = integer(reader, 270);
+                  default -> throw new IOException();
+               }
+            }
+            reader.endObject();
+            if (template == null || !templates.contains(template) || !BlueprintCatalog.THEMES.contains(palette)
+                || !Set.of(0, 90, 180, 270).contains(rotation)
+                || !fields.containsAll(Set.of("templateId", "dx", "dy", "dz", "rotation"))) throw new IOException();
+            modules.add(new BlueprintCatalog.Module(template, dx, dy, dz, rotation, palette));
+         }
+         reader.endArray();
+         reader.endObject();
+         if (modules.isEmpty() || reader.peek() != JsonToken.END_DOCUMENT) throw new IOException();
+         return List.copyOf(modules);
+      } catch (IllegalStateException | NumberFormatException | IOException e) {
+         throw new IllegalArgumentException("模型返回值不是受限的模块布局");
+      }
+   }
+
+   private static int integer(JsonReader var0, int var1) throws IOException {
+      if (var0.peek() != JsonToken.NUMBER) {
+         throw new IOException();
+      } else {
+         String var2 = var0.nextString();
+         if (!var2.matches("-?(0|[1-9][0-9]{0,2})")) {
+            throw new IOException();
+         } else {
+            int var3 = Integer.parseInt(var2);
+            if (Math.abs(var3) > var1) {
+               throw new IOException();
+            } else {
+               return var3;
+            }
+         }
+      }
+   }
+
+   static List<BlueprintCatalog.Cell> compile(
+      Map<String, BlueprintCatalog.Template> var0, List<BlueprintCatalog.Module> var1, BlockPos var2, Predicate<BlockPos> var3
+   ) {
+      TreeMap<BlockPos, BlueprintCatalog.Cell> var4 = new TreeMap<>();
+      int var5 = 0;
+
+      for (BlueprintCatalog.Module var6 : var1) {
+         BlueprintCatalog.Template var8 = (BlueprintCatalog.Template)var0.get(var6.id());
+         int var9 = var8.size().getX();
+         int var10 = var8.size().getY();
+         int var11 = var8.size().getZ();
+         if (var6.rotation() == 90 || var6.rotation() == 270) {
+            int var12 = var9;
+            var9 = var11;
+            var11 = var12;
+         }
+
+         if (var5 + (long)var9 * var10 * var11 > 80000L) {
+            throw new IllegalArgumentException("模块占地超限");
+         }
+
+         var5 += var9 * var10 * var11;
+
+         for (int var19 = 0; var19 < var9; var19++) {
+            for (int var13 = 0; var13 < var10; var13++) {
+               for (int var14 = 0; var14 < var11; var14++) {
+                  BlockPos var15 = var2.add(var6.x() + var19, var6.y() + var13, var6.z() + var14);
+                  if (!var3.test(var15)) {
+                     throw new IllegalArgumentException("地块未加载或超出雇主领地：" + var15.toShortString());
+                  }
+               }
+            }
+         }
+
+         for (BlueprintCatalog.Cell var20 : BlueprintCatalog.rotate(var8, var6, var2)) {
+            BlueprintCatalog.Cell var22 = var4.putIfAbsent(var20.pos(), var20);
+            if (var22 != null && !var22.state().equals(var20.state())) {
+               throw new IllegalArgumentException("模块重叠且材料冲突");
+            }
+
+            if (var4.size() > 12000) {
+               throw new IllegalArgumentException("施工格数超限");
+            }
+         }
+      }
+
+      for (BlueprintCatalog.Cell var16 : var4.values()) {
+         BlockPos var18 = partner(var16);
+         if (var18 != null && (!var4.containsKey(var18) || !complements(var16, (BlueprintCatalog.Cell)var4.get(var18)))) {
+            throw new IllegalArgumentException("门、床或高植被的配对不完整：" + var16.pos().toShortString());
+         }
+      }
+
+      return var4.values().stream().sorted(BY_LAYER).toList();
+   }
+
+   private static boolean complements(BlueprintCatalog.Cell var0, BlueprintCatalog.Cell var1) {
+      return var0.state().getBlock() == var1.state().getBlock()
+         && BlueprintCatalog.follower(var0.state()) != BlueprintCatalog.follower(var1.state())
+         && var0.pos().equals(partner(var1));
+   }
+
+   private static BlockPos partner(BlueprintCatalog.Cell var0) {
+      BlockState var1 = var0.state();
+      if (!(var1.getBlock() instanceof DoorBlock) && !(var1.getBlock() instanceof TallPlantBlock)) {
+         if (var1.getBlock() instanceof BedBlock) {
+            Direction var2 = var1.get(BedBlock.FACING);
+            return var0.pos().offset(var1.get(BedBlock.PART) == BedPart.HEAD ? var2.getOpposite() : var2);
+         } else {
+            return null;
+         }
+      } else {
+         return BlueprintCatalog.follower(var1) ? var0.pos().down() : var0.pos().up();
+      }
+   }
+
+   private static boolean boxes(ServerWorld var0, UUID var1, BlockPos var2, BlockPos var3) {
+      return boxes(var0, var2x -> LandAuthority.mayDoExplicitWork(var0, var1, var2x), var2, var3);
+   }
+
+   private static boolean boxes(ServerWorld var0, Predicate<BlockPos> var1, BlockPos var2, BlockPos var3) {
+      return LightWork.containerAvailable(var0, var2, var1) && LightWork.containerAvailable(var0, var3, var1);
+   }
+
+   private static void add(
+      ServerWorld var0, ServerPlayerEntity var1, ServerPlayerEntity var2, UUID var3, BlockPos var4, BlockPos var5, List<BlueprintCatalog.Cell> var6
+   ) {
+      if (!boxes(var0, var1.getUuid(), var4, var5)) {
+         throw new IllegalArgumentException("仓库或料箱已不可用");
+      } else {
+         BlueprintProjects var7 = get(var0);
+         if (var7.projects.size() >= 24) {
+            var7.projects.values().removeIf(BlueprintProjects.Project::finished);
+         }
+
+         if (var7.projects.size() < 24
+            && !var7.projects
+               .values()
+               .stream()
+               .anyMatch(
+                  var5x -> !var5x.finished()
+                     && (
+                        var5x.employer.equals(var1.getUuid())
+                           || var5x.foreman.equals(var2.getUuid()) && !var5x.autonomous
+                           || var5x.warehouse.equals(var4)
+                           || var5x.warehouse.equals(var5)
+                           || var5x.staging.equals(var5)
+                           || var5x.staging.equals(var4)
+                           || var6.stream().anyMatch(var1xx -> var5x.positions.containsKey(var1xx.pos()))
+                     )
+               )) {
+            if (var6.stream().anyMatch(var2x -> var2x.pos().equals(var4) || var2x.pos().equals(var5))) {
+               throw new IllegalArgumentException("蓝图和料箱重叠");
+            } else {
+               String var8 = var2.getGameProfile().getName();
+               BlueprintProjects.Project var9 = new BlueprintProjects.Project(UUID.randomUUID(), var1.getUuid(), var2.getUuid(), var3, var8, var4, var5, var6);
+
+               for (int var10 = 0; var10 < var6.size(); var10++) {
+                  BlueprintCatalog.Cell var11 = (BlueprintCatalog.Cell)var6.get(var10);
+                  BlockState var12 = var0.getBlockState(var11.pos());
+                  if (stateMatches(var11.state(), var12)) {
+                     var9.complete(var10);
+                  } else if (!var12.isAir()) {
+                     throw new IllegalArgumentException("不拆旧方块，位置已被占用：" + var11.pos().toShortString());
+                  }
+               }
+
+               Map<Item, Integer> var15 = BlueprintCatalog.materials(var6);
+               Map<Item, Integer> var16 = remaining(var9);
+               Predicate<BlockPos> var17 = permit(var0, var9);
+               stock(var0, var4, var17).forEach((var1x, var2x) -> var16.computeIfPresent(var1x, (var1xx, var2xx) -> var2xx - var2x));
+               stock(var0, var5, var17).forEach((var1x, var2x) -> var16.computeIfPresent(var1x, (var1xx, var2xx) -> var2xx - var2x));
+
+               try {
+                  assignCrew(var0, var9);
+               } catch (IllegalArgumentException var14) {
+                  say(var1, var8, var14.getMessage());
+               }
+
+               var7.projects.put(var9.id, var9);
+               var7.markDirty();
+               reportMaterials(var1, var8, "总需求", var15);
+               reportMaterials(var1, var8, "当前缺口", var16);
+               say(var1, var8, "工单 " + var9.id.toString().substring(0, 8) + "：按高度逐层施工，领地变动即停。");
+            }
+         } else {
+            throw new IllegalArgumentException("已有施工计划占用这个工头、仓库或地块");
+         }
+      }
+   }
+
+   static boolean explicitBusy(MinecraftServer var0, UUID var1) {
+      if (!PLANNING.getOrDefault(var0, Set.of()).contains(var1)
+         && !ConstructionWork.busy(var0, var1)
+         && !WorkAssignments.busy(var0, var1)
+         && !LiveWork.busy(var0, var1)
+         && !MilitaryWork.busy(var0, var1)) {
+         for (ServerWorld var2 : var0.getWorlds()) {
+            if (get(var2).projects.values().stream().anyMatch(var1x -> !var1x.finished() && !var1x.autonomous && var1x.foreman.equals(var1))) {
+               return true;
+            }
+         }
+
+         return false;
+      } else {
+         return true;
+      }
+   }
+
+   static Map<Item, Integer> villageRequirements(ServerWorld var0, UUID var1) {
+      BlueprintProjects.Project var2 = get(var0).projects.get(var1);
+      if (var2 != null && var2.autonomous && !var2.finished()) {
+         Map<Item, Integer> var3 = remaining(var2);
+         stock(var0, var2.staging, permit(var0, var2)).forEach((var1x, var2x) -> var3.computeIfPresent(var1x, (var1xx, var2xx) -> Math.max(0, var2xx - var2x)));
+         inTransit(var0, var2).forEach((var1x, var2x) -> var3.computeIfPresent(var1x, (var1xx, var2xx) -> Math.max(0, var2xx - var2x)));
+         return var3;
+      } else {
+         return Map.of();
+      }
+   }
+
+   static boolean finished(ServerWorld var0, UUID var1) {
+      BlueprintProjects.Project var2 = get(var0).projects.get(var1);
+      return var2 != null && var2.finished();
+   }
+
+   static UUID startVillage(ServerWorld var0, ServerPlayerEntity var1, BlockPos var2, BlockPos var3, List<BlueprintCatalog.Cell> var4) {
+      UUID var5 = var1.getUuid();
+      if (LightBuyerAccess.liveIndependent(var1)
+         && LiveNobility.mayLead(var0.getServer(), var5)
+         && !explicitBusy(var0.getServer(), var5)
+         && VillageSettlements.ownedStore(var0, var5, var2)
+         && VillageSettlements.ownedStore(var0, var5, var3)) {
+         BlueprintProjects var6 = get(var0);
+         if (var6.projects.size() >= 24) {
+            var6.projects.values().removeIf(var0x -> var0x.finished() && !var0x.autonomous);
+         }
+
+         if (var6.projects.size() >= 24
+            || var6.projects
+               .values()
+               .stream()
+               .anyMatch(
+                  var4x -> !var4x.finished()
+                     && (
+                        var4x.foreman.equals(var5)
+                           || var4x.staging.equals(var3)
+                           || var4x.warehouse.equals(var2)
+                           || var4.stream().anyMatch(var1xx -> var4x.positions.containsKey(var1xx.pos()))
+                     )
+               )) {
+            return null;
+         } else if (!var4.isEmpty()
+            && !var4.stream()
+               .anyMatch(
+                  var4x -> var4x.pos().equals(var2)
+                     || var4x.pos().equals(var3)
+                     || !VillageSettlements.mayBuild(var0, var5, var4x.pos())
+                     || !var0.getBlockState(var4x.pos()).isAir()
+               )) {
+            BlueprintProjects.Project var7 = new BlueprintProjects.Project(
+               UUID.randomUUID(), var5, var5, UUID.randomUUID(), var1.getGameProfile().getName(), var2, var3, var4
+            );
+            var7.autonomous = true;
+
+            try {
+               assignCrew(var0, var7);
+            } catch (IllegalArgumentException var12) {
+               return null;
+            }
+
+            Map<Item, Integer> var8 = remaining(var7);
+            Predicate<BlockPos> var9 = var2x -> VillageSettlements.mayBuild(var0, var5, var2x);
+            Map<Item, Integer> var10 = stock(var0, var2, var9);
+            Map<Item, Integer> var11 = stock(var0, var3, var9);
+            if (var8.entrySet()
+               .stream()
+               .anyMatch(var2x -> (Integer)var2x.getValue() > var10.getOrDefault(var2x.getKey(), 0) + var11.getOrDefault(var2x.getKey(), 0))) {
+               return null;
+            } else {
+               var6.projects.put(var7.id, var7);
+               var6.markDirty();
+               return var7.id;
+            }
+         } else {
+            return null;
+         }
+      } else {
+         return null;
+      }
+   }
+
+   static boolean reserved(ServerWorld var0, BlockPos var1) {
+      return get(var0)
+         .projects
+         .values()
+         .stream()
+         .anyMatch(var1x -> !var1x.finished() && (var1x.positions.containsKey(var1) || var1x.warehouse.equals(var1) || var1x.staging.equals(var1)));
+   }
+
+   static void retireFinishedVillages(ServerWorld var0, Set<UUID> var1) {
+      BlueprintProjects var2 = get(var0);
+      MinecraftServer var3 = var0.getServer();
+      if (var2.projects
+         .values()
+         .removeIf(var3x -> var3x.autonomous && var3x.finished() && !var1.contains(var3x.id) && var3x.crew.keySet().stream().allMatch(var3xx -> {
+            Entity var5;
+            if ((var5 = var0.getEntity(var3xx)) instanceof LightUnitEntity) {
+               LightUnitEntity var4 = (LightUnitEntity)var5;
+               return var4.blueprintHeld(var3x.id).isEmpty();
+            } else {
+               return !LightUnitEconomy.ownedBy(var3, var3xx, var3x.crewOwner);
+            }
+         }))) {
+         var2.markDirty();
+      }
+   }
+
+   private static Predicate<BlockPos> permit(ServerWorld var0, BlueprintProjects.Project var1) {
+      return var1.autonomous
+         ? var2 -> VillageSettlements.mayBuild(var0, var1.employer, var2)
+         : var2 -> LandAuthority.mayDoExplicitWork(var0, var1.employer, var2);
+   }
+
+   private static void assignCrew(ServerWorld var0, BlueprintProjects.Project var1) {
+      List<LightUnitEntity> var2 = var0.getEntitiesByClass(
+         LightUnitEntity.class,
+         new Box(var1.staging).expand(24.0),
+         var2x -> !crewAssigned(var0, var2x.unitId()) && (var2x.blueprintAvailable(var1.foreman) || var2x.blueprintAvailable(var1.employer))
+      );
+      boolean var3 = var2.stream().anyMatch(var1x -> var1x.blueprintAvailable(var1.foreman));
+      UUID var4 = var3 ? var1.foreman : var1.employer;
+      List<LightUnitEntity> var5 = var2.stream()
+         .filter(var1x -> var1x.blueprintAvailable(var4))
+         .sorted(Comparator.<LightUnitEntity>comparingDouble(var1x -> var1x.getBlockPos().getSquaredDistance(var1.warehouse)).thenComparing(Entity::getUuid))
+         .limit(8L)
+         .toList();
+      if (var5.size() < 2) {
+         throw new IllegalArgumentException("至少需要两名同一归属的空闲轻量工人靠近工地，暂未开工。");
+      } else {
+         var1.crewOwner = var4;
+         int var6 = 0;
+
+         for (LightUnitEntity var7 : var5) {
+            var1.crew.put(var7.unitId(), var6++ == 0);
+         }
+      }
+   }
+
+   private static Map<Item, Integer> remaining(BlueprintProjects.Project var0) {
+      ArrayList var1 = new ArrayList();
+
+      for (int var2 = var0.done.nextClearBit(0); var2 < var0.cells.size(); var2 = var0.done.nextClearBit(var2 + 1)) {
+         var1.add(var0.cells.get(var2));
+      }
+
+      return new HashMap<>(BlueprintCatalog.materials(var1));
+   }
+
+   private static Map<Item, Integer> stock(ServerWorld var0, BlockPos var1, Predicate<BlockPos> var2) {
+      HashMap<Item, Integer> var3 = new HashMap<>();
+      if (!LightWork.containerAvailable(var0, var1, var2)) {
+         return var3;
+      } else {
+         LootableContainerBlockEntity var4 = LightWork.physicalContainer(var0, var1, null);
+         if (var4 != null) {
+            for (int var5 = 0; var5 < var4.size(); var5++) {
+               ItemStack var6 = var4.getStack(var5);
+               if (!var6.isEmpty() && !var6.hasNbt()) {
+                  var3.merge(var6.getItem(), var6.getCount(), Integer::sum);
+               }
+            }
+         }
+
+         return var3;
+      }
+   }
+
+   private static void reportMaterials(ServerPlayerEntity var0, String var1, String var2, Map<Item, Integer> var3) {
+      List<Entry<Item, Integer>> var4 = var3.entrySet()
+         .stream()
+         .filter(var0x -> (Integer)var0x.getValue() > 0)
+         .sorted(Comparator.comparing(var0x -> Registries.ITEM.getId((Item)var0x.getKey()).toString()))
+         .toList();
+      if (var4.isEmpty()) {
+         say(var0, var1, var2 + "：无。");
+      } else {
+         for (int var5 = 0; var5 < var4.size(); var5 += 10) {
+            MutableText var6 = Text.literal("【" + var1 + "】" + var2 + "：");
+
+            for (Entry var7 : var4.subList(var5, Math.min(var5 + 10, var4.size()))) {
+               if (!var6.getSiblings().isEmpty()) {
+                  var6.append("，");
+               }
+
+               var6.append(Text.translatable(((Item)var7.getKey()).getTranslationKey())).append(" ×" + var7.getValue());
+            }
+
+            var0.sendMessage(var6, false);
+         }
+      }
+   }
+
+   static boolean cancel(ServerPlayerEntity var0, String var1) {
+      BlueprintProjects var2 = get(var0.getServerWorld());
+      Optional var3 = var2.projects
+         .values()
+         .stream()
+         .filter(var2x -> var2x.employer.equals(var0.getUuid()) && var2x.id.toString().startsWith(var1))
+         .findFirst();
+      if (var3.isEmpty()) {
+         return false;
+      } else {
+         BlueprintProjects.Project var4 = (BlueprintProjects.Project)var3.orElseThrow();
+         var2.projects.remove(var4.id);
+         var2.markDirty();
+         say(var0, var4.name, "已撤下工单；已施工方块和工人手上的实物保留。");
+         return true;
+      }
+   }
+
+   private static boolean scope(ServerWorld var0, BlueprintProjects.Project var1) {
+      if (var1.validatedTick != var0.getTime()) {
+         var1.validatedTick = var0.getTime();
+         MinecraftServer var2 = var0.getServer();
+         ServerPlayerEntity var3 = var2.getPlayerManager().getPlayer(var1.employer);
+         ServerPlayerEntity var4 = var2.getPlayerManager().getPlayer(var1.foreman);
+         var1.valid = var1.autonomous
+            ? var3 != null
+               && var3.getServerWorld() == var0
+               && LightBuyerAccess.liveIndependent(var3)
+               && LiveNobility.mayLead(var2, var1.foreman)
+               && !explicitBusy(var2, var1.foreman)
+               && VillageSettlements.mayRunRepair(var0, var1.employer, var1.id)
+            : var3 != null && var3.getServerWorld() == var0 && var1.contract.equals(ConstructionWork.foremanContract(var3, var4));
+      }
+
+      return var1.valid;
+   }
+
+   public static BlockPos yieldStand(ServerWorld var0, LightUnitEntity var1, UUID var2) {
+      if (var2 == null) {
+         return null;
+      } else {
+         for (BlueprintProjects.Project var3 : get(var0).projects.values()) {
+            if (!var3.finished() && var2.equals(var3.crewOwner) && var3.crew.containsKey(var1.unitId()) && scope(var0, var3)) {
+               BlockPos var5 = var1.getBlockPos();
+               int var6 = var3.cells.get(var3.done.nextClearBit(0)).pos().getY();
+               if (Math.abs(var5.getY() - var6) <= 2) {
+                  Box var7 = var1.getBoundingBox();
+                  boolean var8 = false;
+
+                  for (BlockPos var9 : BlockPos.iterate(var5.add(-1, -1, -1), var5.add(1, 2, 1))) {
+                     Integer var11 = var3.positions.get(var9);
+                     if (var11 != null && !var3.done.get(var11) && var9.getY() <= var6 + 1 && var7.intersects(new Box(var9))) {
+                        var8 = true;
+                        break;
+                     }
+                  }
+
+                  if (var8) {
+                     Predicate var14 = permit(var0, var3);
+
+                     for (int var15 = 1; var15 <= 5; var15++) {
+                        for (int var16 = -var15; var16 <= var15; var16++) {
+                           for (int var12 = -var15; var12 <= var15; var12++) {
+                              if (Math.max(Math.abs(var16), Math.abs(var12)) == var15) {
+                                 BlockPos var13 = var5.add(var16, 0, var12);
+                                 if (!var3.positions.containsKey(var13)
+                                    && !var3.positions.containsKey(var13.up())
+                                    && !var13.equals(var3.staging)
+                                    && !var13.equals(var3.warehouse)
+                                    && WorkWalk.loaded(var0, var13)
+                                    && WorkWalk.loaded(var0, var13.up())
+                                    && WorkWalk.loaded(var0, var13.down())
+                                    && var14.test(var13)
+                                    && var0.getBlockState(var13).isAir()
+                                    && var0.getBlockState(var13.up()).isAir()
+                                    && var0.getBlockState(var13.down()).isSolidBlock(var0, var13.down())
+                                    && var0.getOtherEntities(var1, new Box(var13).expand(0.2, 0.8, 0.2), var0x -> var0x.isAlive() && !var0x.isSpectator())
+                                       .isEmpty()) {
+                                    return var13;
+                                 }
+                              }
+                           }
+                        }
+                     }
+                  }
+               }
+            }
+         }
+
+         return null;
+      }
+   }
+
+   public static BlueprintProjects.Order order(ServerWorld var0, LightUnitEntity var1, UUID var2, UUID var3, ItemStack var4) {
+      BlueprintProjects var5 = get(var0);
+      Iterator var7 = var5.projects.values().iterator();
+
+      while (true) {
+         BlueprintProjects.Project var6;
+         while (true) {
+            if (!var7.hasNext()) {
+               return new BlueprintProjects.Order(BlueprintProjects.Condition.NONE, null);
+            }
+
+            var6 = (BlueprintProjects.Project)var7.next();
+            if (var2 != null && (var6.foreman.equals(var2) || var6.employer.equals(var2)) && (!var6.autonomous || var6.id.equals(var3) || scope(var0, var6))) {
+               if (!var6.finished()) {
+                  if (!var6.crew.isEmpty() || !scope(var0, var6) || !var1.getBlockPos().isWithinDistance(var6.staging, 24.0)) {
+                     break;
+                  }
+
+                  try {
+                     assignCrew(var0, var6);
+                     var5.markDirty();
+                     break;
+                  } catch (IllegalArgumentException var20) {
+                  }
+               } else if (var6.id.equals(var3) && var2.equals(var6.crewOwner)) {
+                  if (!scope(var0, var6)) {
+                     return status(var0, var6, BlueprintProjects.Condition.DENIED);
+                  }
+
+                  return new BlueprintProjects.Order(
+                     BlueprintProjects.Condition.WORK, new BlueprintProjects.Task(var6.id, var6.staging, var4.getItem(), var4.getCount(), true)
+                  );
+               }
+            }
+         }
+
+         Boolean var8 = var6.crew.get(var1.unitId());
+         if (var8 != null && Objects.equals(var2, var6.crewOwner) && (var3 == null || var3.equals(var6.id))) {
+            if (!scope(var0, var6)) {
+               return status(var0, var6, BlueprintProjects.Condition.DENIED);
+            } else if (WorkWalk.loaded(var0, var6.warehouse) && WorkWalk.loaded(var0, var6.staging)) {
+               Predicate var9 = permit(var0, var6);
+               if (!boxes(var0, var9, var6.warehouse, var6.staging)) {
+                  return status(var0, var6, BlueprintProjects.Condition.DENIED);
+               } else {
+                  int var10 = var6.done.nextClearBit(0);
+                  int var11 = var6.cells.get(var10).pos().getY();
+
+                  for (int var12 = var10; var12 < var6.cells.size() && var6.cells.get(var12).pos().getY() == var11; var12++) {
+                     BlueprintCatalog.Cell var13 = var6.cells.get(var12);
+                     if (!WorkWalk.loaded(var0, var13.pos())) {
+                        return status(var0, var6, BlueprintProjects.Condition.SLEEP);
+                     }
+
+                     if (!var9.test(var13.pos())) {
+                        return status(var0, var6, BlueprintProjects.Condition.DENIED);
+                     }
+                  }
+
+                  if (var8) {
+                     if (!var4.isEmpty()) {
+                        return new BlueprintProjects.Order(
+                           BlueprintProjects.Condition.WORK, new BlueprintProjects.Task(var6.id, var6.staging, var4.getItem(), var4.getCount(), true)
+                        );
+                     } else {
+                        Map<Item, Integer> var21 = remaining(var6);
+                        Map<Item, Integer> var22 = stock(var0, var6.staging, var9);
+                        Map<Item, Integer> var14 = stock(var0, var6.warehouse, var9);
+                        Map<Item, Integer> var15 = inTransit(var0, var6);
+                        if (var21.entrySet()
+                           .stream()
+                           .noneMatch(
+                              var3x -> var22.getOrDefault(var3x.getKey(), 0) + var14.getOrDefault(var3x.getKey(), 0) + var15.getOrDefault(var3x.getKey(), 0)
+                                 > 0
+                           )) {
+                           reportMaterialsIfChanged(var0, var6, BlueprintProjects.Condition.NO_STOCK, var21);
+                           return new BlueprintProjects.Order(BlueprintProjects.Condition.NO_STOCK, null);
+                        } else {
+                           for (int var16 = var10; var16 < var6.cells.size(); var16++) {
+                              if (!var6.done.get(var16)) {
+                                 BlueprintCatalog.Cell var17 = var6.cells.get(var16);
+                                 Item var18 = BlueprintCatalog.item(var17.state());
+                                 int var19 = Math.min(16, var21.getOrDefault(var18, 0) - var22.getOrDefault(var18, 0) - var15.getOrDefault(var18, 0));
+                                 if (var19 > 0 && var14.getOrDefault(var18, 0) > 0) {
+                                    return new BlueprintProjects.Order(
+                                       BlueprintProjects.Condition.WORK, new BlueprintProjects.Task(var6.id, var6.warehouse, var18, var19, false)
+                                    );
+                                 }
+                              }
+                           }
+
+                           return new BlueprintProjects.Order(BlueprintProjects.Condition.WORK, null);
+                        }
+                     }
+                  } else {
+                     return buildOrder(var0, var6, var1, var9, var4, var10, var11);
+                  }
+               }
+            } else {
+               return status(var0, var6, BlueprintProjects.Condition.SLEEP);
+            }
+         }
+      }
+   }
+
+   private static BlueprintProjects.Order buildOrder(
+      ServerWorld var0, BlueprintProjects.Project var1, LightUnitEntity var2, Predicate<BlockPos> var3, ItemStack var4, int var5, int var6
+   ) {
+      Map<Item, Integer> var7 = var4.isEmpty() ? stock(var0, var1.staging, var3) : Map.of();
+      boolean var8 = false;
+      boolean var9 = false;
+
+      for (int var10 = var5; var10 < var1.cells.size() && var1.cells.get(var10).pos().getY() == var6; var10++) {
+         if (!var1.done.get(var10)) {
+            BlueprintCatalog.Cell var11 = var1.cells.get(var10);
+            BlockState var12 = var11.state();
+            if (!BlueprintCatalog.follower(var12)) {
+               BlueprintProjects.Lease var13 = var1.leases.get(var10);
+               if (var13 == null || var13.expires() <= var0.getTime() || var13.worker().equals(var2.unitId())) {
+                  if (!var0.getBlockState(var11.pos()).isAir()) {
+                     if (!stateMatches(var12, var0.getBlockState(var11.pos()))) {
+                        var9 = true;
+                     } else {
+                        BlockPos var17 = partner(var11);
+                        if (var17 == null || var3.test(var17) && stateMatches(var1.cells.get(var1.positions.get(var17)).state(), var0.getBlockState(var17))) {
+                           var1.complete(var10);
+                           if (var17 != null) {
+                              var1.complete(var1.positions.get(var17));
+                           }
+
+                           get(var0).markDirty();
+                           return new BlueprintProjects.Order(BlueprintProjects.Condition.WORK, null);
+                        }
+
+                        var9 = true;
+                     }
+                  } else if (!ready(var0, var1, var11, var3)) {
+                     var9 = true;
+                  } else {
+                     Item var14 = BlueprintCatalog.item(var12);
+                     int var15 = BlueprintCatalog.cost(var12);
+                     if (var4.isEmpty() || var4.isOf(var14) && var4.getCount() >= var15) {
+                        if (!var4.isEmpty() || var7.getOrDefault(var14, 0) >= var15) {
+                           if (var13 == null || var13.expires() <= var0.getTime()) {
+                              var1.leases.put(var10, new BlueprintProjects.Lease(var2.unitId(), var0.getTime() + 160L));
+                           }
+
+                           return new BlueprintProjects.Order(
+                              BlueprintProjects.Condition.WORK,
+                              new BlueprintProjects.Task(var1.id, var4.isEmpty() ? var1.staging : var11.pos(), var14, var15, false)
+                           );
+                        }
+
+                        var8 = true;
+                     }
+                  }
+               }
+            }
+         }
+      }
+
+      if (!var4.isEmpty()) {
+         return new BlueprintProjects.Order(
+            BlueprintProjects.Condition.WORK, new BlueprintProjects.Task(var1.id, var1.staging, var4.getItem(), var4.getCount(), true)
+         );
+      } else if (var8) {
+         Map<Item, Integer> var16 = remaining(var1);
+         stock(var0, var1.staging, var3).forEach((var1x, var2x) -> var16.computeIfPresent(var1x, (var1xx, var2xx) -> var2xx - var2x));
+         stock(var0, var1.warehouse, var3).forEach((var1x, var2x) -> var16.computeIfPresent(var1x, (var1xx, var2xx) -> var2xx - var2x));
+         inTransit(var0, var1).forEach((var1x, var2x) -> var16.computeIfPresent(var1x, (var1xx, var2xx) -> var2xx - var2x));
+         if (var16.values().stream().anyMatch(var0x -> var0x > 0)) {
+            reportMaterialsIfChanged(var0, var1, BlueprintProjects.Condition.NO_STOCK, var16);
+            return new BlueprintProjects.Order(BlueprintProjects.Condition.NO_STOCK, null);
+         } else {
+            return new BlueprintProjects.Order(BlueprintProjects.Condition.WORK, null);
+         }
+      } else {
+         return var9 ? status(var0, var1, BlueprintProjects.Condition.BLOCKED) : new BlueprintProjects.Order(BlueprintProjects.Condition.WORK, null);
+      }
+   }
+
+   private static boolean ready(ServerWorld var0, BlueprintProjects.Project var1, BlueprintCatalog.Cell var2, Predicate<BlockPos> var3) {
+      BlockPos var4 = var2.pos();
+      BlockState var5 = var2.state();
+
+      Direction[] var9;
+      for (Direction var6 : var9 = Direction.values()) {
+         if (!WorkWalk.loaded(var0, var4.offset(var6))) {
+            return false;
+         }
+      }
+
+      if (var3.test(var4) && var5.canPlaceAt(var0, var4)) {
+         BlockPos var10 = partner(var2);
+         if (var10 == null || var3.test(var10) && var0.getBlockState(var10).isAir()) {
+            if (var5.isOf(Blocks.WATER)) {
+               if (!var0.getBlockState(var4.down()).isSolidBlock(var0, var4.down())) {
+                  return false;
+               }
+
+               for (Direction var11 : Type.HORIZONTAL) {
+                  BlockPos var13 = var4.offset(var11);
+                  if (!var3.test(var13) && !var0.getBlockState(var13).isSolidBlock(var0, var13)) {
+                     return false;
+                  }
+               }
+            }
+
+            return true;
+         } else {
+            return false;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   private static boolean stateMatches(BlockState var0, BlockState var1) {
+      return var0.equals(var1) || var0.isOf(Blocks.WATER) && var1.isOf(Blocks.WATER);
+   }
+
+   public static BlueprintProjects.Escort escort(ServerWorld var0, UUID var1, UUID var2, BlockPos var3) {
+      MilitaryWork.LightOrder var4 = MilitaryWork.lightOrder(var0, var1, var2, var3);
+      return var4 == null ? null : new BlueprintProjects.Escort(var4.point(), var4.stop());
+   }
+
+   public static boolean crewAssigned(ServerWorld var0, UUID var1) {
+      return get(var0).projects.values().stream().anyMatch(var2 -> !var2.finished() && var2.crew.containsKey(var1) && (!var2.autonomous || scope(var0, var2)));
+   }
+
+   public static boolean isBox(ServerWorld var0, BlueprintProjects.Task var1) {
+      BlueprintProjects.Project var2 = get(var0).projects.get(var1.project());
+      return var2 != null && (var2.warehouse.equals(var1.pos()) || var2.staging.equals(var1.pos()));
+   }
+
+   public static boolean act(ServerWorld var0, LightUnitEntity var1, UUID var2, BlueprintProjects.Task var3, ItemStack var4) {
+      BlueprintProjects var5 = get(var0);
+      BlueprintProjects.Project var6 = var5.projects.get(var3.project());
+      if (var6 != null
+         && var6.crew.containsKey(var1.unitId())
+         && scope(var0, var6)
+         && var2.equals(var6.crewOwner)
+         && var1.isAlive()
+         && var3.pos().isWithinDistance(var1.getPos(), 3.2)) {
+         Predicate var7 = permit(var0, var6);
+         if (boxes(var0, var7, var6.warehouse, var6.staging)
+            && var7.test(var3.pos())
+            && (
+               !var6.autonomous
+                  || VillageSettlements.ownedStore(var0, var6.employer, var6.warehouse)
+                     && VillageSettlements.ownedStore(var0, var6.employer, var6.staging)
+                     && VillageSettlements.constructionClear(var0, var6.employer, var3.pos())
+            )) {
+            if (var3.deliver()) {
+               return var3.pos().equals(var6.staging) && LightWork.put(var0, var6.staging, var7, var4) > 0;
+            } else if (var4.isOf(var3.item()) && var4.getCount() >= var3.count() && !var4.hasNbt()) {
+               Integer var8 = var6.positions.get(var3.pos());
+               if (var8 != null && !var6.done.get(var8)) {
+                  BlueprintProjects.Lease var9 = var6.leases.get(var8);
+                  if (var9 != null && var9.expires() > var0.getTime() && var9.worker.equals(var1.unitId())) {
+                     BlueprintCatalog.Cell var10 = var6.cells.get(var8);
+                     BlockPos var11 = var10.pos();
+                     BlockState var12 = var10.state();
+                     if (var11.getY() == var6.cells.get(var6.done.nextClearBit(0)).pos().getY() && ready(var0, var6, var10, var7) && usable(var0, var11, var12)
+                        )
+                      {
+                        BlockPos var13 = partner(var10);
+                        int var14 = var13 == null ? -1 : var6.positions.get(var13);
+                        BlockState var15 = var14 < 0 ? null : var6.cells.get(var14).state();
+                        if (var13 == null
+                           || usable(var0, var13, var15) && (!var6.autonomous || VillageSettlements.constructionClear(var0, var6.employer, var13))) {
+                           var4.decrement(var3.count());
+                           if (!var0.setBlockState(var11, var12, 2)) {
+                              var4.increment(var3.count());
+                              return false;
+                           } else if (var13 != null && !var0.setBlockState(var13, var15, 2)) {
+                              var0.setBlockState(var11, Blocks.AIR.getDefaultState(), 2);
+                              var4.increment(var3.count());
+                              return false;
+                           } else {
+                              if (var12.isOf(Blocks.WATER)) {
+                                 var0.scheduleFluidTick(var11, Fluids.WATER, 5);
+                              }
+
+                              if (var12.isOf(Blocks.WATER)) {
+                                 var1.blueprintEmptyBucket();
+                              }
+
+                              if (var6.autonomous) {
+                                 VillageSettlements.rememberConstruction(var0, var6.employer, var11, var12);
+                                 if (var13 != null) {
+                                    VillageSettlements.rememberConstruction(var0, var6.employer, var13, var15);
+                                 }
+                              }
+
+                              var6.complete(var8);
+                              if (var14 >= 0) {
+                                 var6.complete(var14);
+                              }
+
+                              var5.markDirty();
+                              var6.reported = BlueprintProjects.Condition.WORK;
+                              if (var6.finished()) {
+                                 status(var0, var6, BlueprintProjects.Condition.DONE);
+                              }
+
+                              return true;
+                           }
+                        } else {
+                           return false;
+                        }
+                     } else {
+                        return false;
+                     }
+                  } else {
+                     return false;
+                  }
+               } else {
+                  return false;
+               }
+            } else {
+               return false;
+            }
+         } else {
+            return false;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   static boolean placeHome(ServerWorld var0, BlueprintCatalog.Cell var1, BlueprintCatalog.Cell var2, ItemStack var3, Predicate<BlockPos> var4) {
+      BlockPos var5 = var1.pos();
+      BlockState var6 = var1.state();
+      int var7 = BlueprintCatalog.cost(var6);
+      if (!var3.isEmpty() && var3.getCount() >= var7 && !var3.hasNbt() && var3.isOf(BlueprintCatalog.item(var6)) && !var6.isOf(Blocks.WATER) && var4.test(var5)
+         )
+       {
+         Direction[] var11;
+         for (Direction var8 : var11 = Direction.values()) {
+            if (!WorkWalk.loaded(var0, var5.offset(var8))) {
+               return false;
+            }
+         }
+
+         if (var6.canPlaceAt(var0, var5) && usable(var0, var5, var6)) {
+            if (var2 == null || var4.test(var2.pos()) && usable(var0, var2.pos(), var2.state())) {
+               var3.decrement(var7);
+               if (!var0.setBlockState(var5, var6, 2)) {
+                  var3.increment(var7);
+                  return false;
+               } else if (var2 != null && !var0.setBlockState(var2.pos(), var2.state(), 2)) {
+                  var0.setBlockState(var5, Blocks.AIR.getDefaultState(), 2);
+                  var3.increment(var7);
+                  return false;
+               } else {
+                  return true;
+               }
+            } else {
+               return false;
+            }
+         } else {
+            return false;
+         }
+      } else {
+         return false;
+      }
+   }
+
+   static BlockPos homePartner(BlueprintCatalog.Cell var0) {
+      return partner(var0);
+   }
+
+   private static boolean usable(ServerWorld var0, BlockPos var1, BlockState var2) {
+      return var0.getBlockState(var1).isAir() && var2.getCollisionShape(var0, var1).isEmpty()
+         || var0.getBlockState(var1).isAir() && var0.getOtherEntities(null, new Box(var1), var0x -> var0x.isAlive() && !var0x.isSpectator()).isEmpty();
+   }
+
+   public static ItemStack take(ServerWorld var0, LightUnitEntity var1, UUID var2, BlueprintProjects.Task var3) {
+      BlueprintProjects.Project var4 = get(var0).projects.get(var3.project());
+      if (var4 != null
+         && var4.crew.containsKey(var1.unitId())
+         && scope(var0, var4)
+         && var2.equals(var4.crewOwner)
+         && !var3.deliver()
+         && isBox(var0, var3)
+         && var3.pos().isWithinDistance(var1.getPos(), 3.2)) {
+         Predicate var5 = permit(var0, var4);
+         return boxes(var0, var5, var4.warehouse, var4.staging)
+               && (
+                  !var4.autonomous
+                     || VillageSettlements.ownedStore(var0, var4.employer, var4.warehouse)
+                        && VillageSettlements.ownedStore(var0, var4.employer, var4.staging)
+                        && VillageSettlements.constructionClear(var0, var4.employer, var3.pos())
+               )
+            ? LightWork.take(var0, var3.pos(), var5, var1x -> var1x.isOf(var3.item()) && !var1x.hasNbt(), var3.count())
+            : ItemStack.EMPTY;
+      } else {
+         return ItemStack.EMPTY;
+      }
+   }
+
+   public static void routeBlocked(ServerWorld var0, BlueprintProjects.Task var1) {
+      BlueprintProjects.Project var2 = get(var0).projects.get(var1.project());
+      if (var2 != null) {
+         status(var0, var2, BlueprintProjects.Condition.BLOCKED);
+      }
+   }
+
+   private static BlueprintProjects.Order status(ServerWorld var0, BlueprintProjects.Project var1, BlueprintProjects.Condition var2) {
+      if (var1.reported != var2) {
+         var1.reported = var2;
+         ServerPlayerEntity var3 = var0.getServer().getPlayerManager().getPlayer(var1.employer);
+         if (var3 != null) {
+            say(var3, var1.name, switch (var2) {
+               case DONE -> "东家，照图完工，共 " + var1.cells.size() + " 格。";
+               case SLEEP -> "工地或料箱未加载，暂不施工。";
+               case DENIED -> "东家，工头合约或领地、料箱权限变了，先停手。";
+               default -> "";
+               case BLOCKED -> "东家，路被堵了，或下一格放不下，先停手。";
+            });
+         }
+      }
+
+      return new BlueprintProjects.Order(var2, null);
+   }
+
+   private static Map<Item, Integer> inTransit(ServerWorld var0, BlueprintProjects.Project var1) {
+      HashMap<Item, Integer> var2 = new HashMap<>();
+
+      for (UUID var3 : var1.crew.keySet()) {
+         Entity var6;
+         if ((var6 = var0.getEntity(var3)) instanceof LightUnitEntity) {
+            LightUnitEntity var5 = (LightUnitEntity)var6;
+            if (LightUnitEconomy.ownedBy(var0.getServer(), var3, var1.crewOwner)) {
+               ItemStack var7 = var5.blueprintHeld(var1.id);
+               if (!var7.isEmpty()) {
+                  var2.merge(var7.getItem(), var7.getCount(), Integer::sum);
+               }
+            }
+         }
+      }
+
+      return var2;
+   }
+
+   private static void reportMaterialsIfChanged(ServerWorld var0, BlueprintProjects.Project var1, BlueprintProjects.Condition var2, Map<Item, Integer> var3) {
+      if (var1.reported != var2) {
+         var1.reported = var2;
+         ServerPlayerEntity var4 = var0.getServer().getPlayerManager().getPlayer(var1.employer);
+         if (var4 != null) {
+            reportMaterials(var4, var1.name, "缺料停工", var3);
+         }
+      }
+   }
+
+   private static void say(ServerPlayerEntity var0, String var1, String var2) {
+      var0.sendMessage(Text.literal("【" + var1 + "】" + var2), false);
+   }
+
+   @Override
+   public NbtCompound writeNbt(NbtCompound nbt) {
+      NbtList var2 = new NbtList();
+
+      for (BlueprintProjects.Project var3 : this.projects.values()) {
+         NbtCompound var5 = new NbtCompound();
+         var5.putUuid("id", var3.id);
+         var5.putUuid("owner", var3.employer);
+         var5.putUuid("foreman", var3.foreman);
+         var5.putUuid("contract", var3.contract);
+         var5.putBoolean("autonomous", var3.autonomous);
+         var5.putString("name", var3.name);
+         var5.putLong("warehouse", var3.warehouse.asLong());
+         var5.putLong("staging", var3.staging.asLong());
+         var5.putLongArray("finished", var3.done.toLongArray());
+         NbtList var6 = new NbtList();
+         var3.crew.forEach((var1, var2x) -> {
+            NbtCompound var3x = new NbtCompound();
+            var3x.putUuid("id", var1);
+            var3x.putBoolean("haul", var2x);
+            var6.add(var3x);
+         });
+         if (var3.crewOwner != null) {
+            var5.putUuid("crewOwner", var3.crewOwner);
+         }
+
+         var5.put("crew", var6);
+         NbtList var7 = new NbtList();
+
+         for (BlueprintCatalog.Cell var8 : var3.cells) {
+            NbtCompound var10 = new NbtCompound();
+            var10.putLong("pos", var8.pos().asLong());
+            var10.put("block", NbtHelper.fromBlockState(var8.state()));
+            var7.add(var10);
+         }
+
+         var5.put("queue", var7);
+         var2.add(var5);
+      }
+
+      nbt.put("projects", var2);
+      return nbt;
+   }
+
+   private static BlueprintProjects read(NbtCompound var0) {
+      BlueprintProjects var1 = new BlueprintProjects();
+      NbtList var2 = var0.getList("projects", 10);
+
+      for (int var3 = 0; var3 < Math.min(24, var2.size()); var3++) {
+         try {
+            NbtCompound var4 = var2.getCompound(var3);
+            NbtList var5 = var4.getList("queue", 10);
+            if (!var5.isEmpty() && var5.size() <= 12000) {
+               ArrayList var6 = new ArrayList();
+
+               for (int var7 = 0; var7 < var5.size(); var7++) {
+                  NbtCompound var8 = var5.getCompound(var7);
+                  BlockState var9 = NbtHelper.toBlockState(Registries.BLOCK.getReadOnlyWrapper(), var8.getCompound("block"));
+                  if (!BlueprintCatalog.safe(var9)) {
+                     throw new IllegalArgumentException("invalid saved block");
+                  }
+
+                  var6.add(new BlueprintCatalog.Cell(BlockPos.fromLong(var8.getLong("pos")), var9));
+               }
+
+               BlueprintProjects.Project var13 = new BlueprintProjects.Project(
+                  var4.getUuid("id"),
+                  var4.getUuid("owner"),
+                  var4.getUuid("foreman"),
+                  var4.getUuid("contract"),
+                  var4.getString("name"),
+                  BlockPos.fromLong(var4.getLong("warehouse")),
+                  BlockPos.fromLong(var4.getLong("staging")),
+                  var6
+               );
+               var13.autonomous = var4.getBoolean("autonomous");
+               BitSet var14 = BitSet.valueOf(var4.getLongArray("finished"));
+
+               for (int var15 = var14.nextSetBit(0); var15 >= 0 && var15 < var6.size(); var15 = var14.nextSetBit(var15 + 1)) {
+                  var13.complete(var15);
+               }
+
+               NbtList var16 = var4.getList("crew", 10);
+               var13.crewOwner = var4.containsUuid("crewOwner") ? var4.getUuid("crewOwner") : null;
+
+               for (int var10 = 0; var10 < var16.size() && var10 < 8; var10++) {
+                  NbtCompound var11 = var16.getCompound(var10);
+                  var13.crew.put(var11.getUuid("id"), var11.getBoolean("haul"));
+               }
+
+               var1.projects.put(var13.id, var13);
+            }
+         } catch (RuntimeException var12) {
+            LoggerFactory.getLogger("SocietyBots").warn("Invalid blueprint project row", (Throwable)var12);
+         }
+      }
+
+      return var1;
+   }
+
+   public static enum Condition {
+      NONE,
+      WORK,
+      DONE,
+      SLEEP,
+      DENIED,
+      NO_STOCK,
+      BLOCKED;
+   }
+
+   public record Escort(BlockPos point, boolean stop) {
+   }
+
+   private record Lease(UUID worker, long expires) {
+   }
+
+   public record Order(BlueprintProjects.Condition condition, BlueprintProjects.Task task) {
+   }
+
+   private static final class Project {
+      final UUID id;
+      final UUID employer;
+      final UUID foreman;
+      final UUID contract;
+      final String name;
+      final BlockPos warehouse;
+      final BlockPos staging;
+      final List<BlueprintCatalog.Cell> cells;
+      final Map<BlockPos, Integer> positions = new HashMap<>();
+      final BitSet done = new BitSet();
+      final Map<Integer, BlueprintProjects.Lease> leases = new HashMap<>();
+      final Map<UUID, Boolean> crew = new LinkedHashMap<>();
+      UUID crewOwner;
+      BlueprintProjects.Condition reported;
+      long validatedTick = Long.MIN_VALUE;
+      boolean valid;
+      boolean autonomous;
+      int remaining;
+
+      Project(UUID var1, UUID var2, UUID var3, UUID var4, String var5, BlockPos var6, BlockPos var7, List<BlueprintCatalog.Cell> var8) {
+         this.id = var1;
+         this.employer = var2;
+         this.foreman = var3;
+         this.contract = var4;
+         this.name = var5;
+         this.warehouse = var6;
+         this.staging = var7;
+         this.cells = List.copyOf(var8);
+         this.remaining = var8.size();
+
+         for (int var9 = 0; var9 < var8.size(); var9++) {
+            this.positions.put(((BlueprintCatalog.Cell)var8.get(var9)).pos(), var9);
+         }
+      }
+
+      boolean finished() {
+         return this.remaining == 0;
+      }
+
+      void complete(int var1) {
+         if (!this.done.get(var1)) {
+            this.done.set(var1);
+            this.remaining--;
+            this.leases.remove(var1);
+         }
+      }
+   }
+
+   public record Task(UUID project, BlockPos pos, Item item, int count, boolean deliver) {
+   }
+}

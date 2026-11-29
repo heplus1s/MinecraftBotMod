@@ -1,21 +1,27 @@
 {
   "schemaVersion": 1,
   "id": "societybots",
-  "version": "${version}",
+  "version": "0.1.6-acceptance.42",
   "name": "服务器居民 | Society Bots",
-  "description": "Server-side resident simulation for Minecraft.",
-  "environment": "server",
+  "description": "Resident simulation for dedicated and single-player worlds.",
+  "environment": "*",
   "entrypoints": {
+    "client": ["dev.societybots.client.StaffClient"],
     "main": [
       "dev.societybots.fabric.SocietyBotsMod"
     ]
   },
+  "mixins": ["societybots.mixins.json"],
   "depends": {
     "fabricloader": ">=0.15.10",
     "minecraft": "1.20.1",
     "java": ">=17",
     "fabric-command-api-v2": "*",
     "fabric-message-api-v1": "*",
+    "fabric-lifecycle-events-v1": "*",
+    "fabric-key-binding-api-v1": "*",
+    "fabric-networking-api-v1": "*",
+    "fabric-transfer-api-v1": "*",
     "carpet": "*"
   }
 }

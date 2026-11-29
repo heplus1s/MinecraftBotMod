@@ -1,0 +1,63 @@
+package dev.societybots.core;
+
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+/** Only an explicit player-addressed request becomes a typed suggested work order. */
+public final class ProfessionOrderText {
+    public record Request(String bot,String site,String verb,int quantity,String variant,String destination) {}
+    private static final String LABEL="[\\p{L}\\p{N}_-]{1,24}";
+    private static final String VARIANT="[\\p{L}\\p{N}_:./-]{1,64}";
+    private static final Pattern NORMAL=Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})\\s*[，,：:]?\\s*(?:请)?(?:去|到|在)\\s*("+LABEL+"?)\\s*(?:给我|帮我)?\\s*(做工|工作|种地|种田|耕作|开垦|播种|收割|钓鱼|剪羊毛|喂养|繁殖|盘点|加工|做账)(?:\\s*([1-9][0-9]?)\\s*次?)?(?:\\s+("+VARIANT+"))?[。！!]?$");
+    private static final Pattern NATURAL_CRAFT=Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})\\s*[，,：:]?\\s*(?:请)?(?:(?:去|到|在)\\s*("+LABEL+"?)\\s*[,，]?\\s*)?(?:帮我|给我)?\\s*(?:做|制作|合成)\\s*(?:([1-9][0-9]?|[一二两三四五六七八九十])\\s*(?:把|件|个|批)\\s*)?("+VARIANT+")[。！!]?$");
+    private static final Pattern TRANSFER=Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})\\s*[，,：:]?\\s*(?:请)?从\\s*("+LABEL+")\\s*搬运\\s+("+VARIANT+")\\s+([1-9][0-9]?)\\s*件\\s*(?:到|至)\\s*("+LABEL+")[。！!]?$");
+
+    private ProfessionOrderText() {}
+    public static String farmVariant(String verb,String variant) {
+        return switch(verb) {
+            case "开垦" -> variant.isEmpty() ? "till" : "";
+            case "播种" -> "sow:"+variant;
+            case "收割" -> "harvest:"+variant;
+            default -> variant;
+        };
+    }
+
+    public static String animalVariant(String verb,String variant) {
+        return switch(verb) {
+            case "喂养" -> "feed:"+variant;
+            case "繁殖" -> "breed:"+variant;
+            default -> variant;
+        };
+    }
+    public static boolean supportsHusbandry(String mode) {
+        if(mode==null) return false;
+        if(java.util.Set.of("","shear","剪羊毛").contains(mode)) return true;
+        int split=mode.indexOf(':');
+        if(split<0 || !java.util.Set.of("feed","breed").contains(mode.substring(0,split))) return false;
+        return java.util.Set.of("","羊","绵羊","牛","猪","鸡","兔","兔子","山羊").contains(mode.substring(split+1));
+    }
+
+    private static int count(String value) {
+        if(value==null) return 1;
+        if(value.length()==1) {
+            if("两".equals(value)) return 2;
+            int index="一二三四五六七八九十".indexOf(value);
+            if(index>=0) return index+1;
+        }
+        return Integer.parseInt(value);
+    }
+
+    public static Optional<Request> read(String message) {
+        if(message==null || message.length()>256) return Optional.empty();
+        String text=message.strip();
+        var t=TRANSFER.matcher(text);
+        if(t.matches()) return Optional.of(new Request(t.group(1),t.group(2),"搬运",Integer.parseInt(t.group(4)),t.group(3),t.group(5)));
+        var craft=NATURAL_CRAFT.matcher(text);
+        if(craft.matches()) return Optional.of(new Request(craft.group(1),craft.group(2)==null?"":craft.group(2),
+                "加工",count(craft.group(3)),craft.group(4),""));
+        var n=NORMAL.matcher(text);
+        if(!n.matches()) return Optional.empty();
+        return Optional.of(new Request(n.group(1),n.group(2),n.group(3),
+                n.group(4)==null?0:Integer.parseInt(n.group(4)),n.group(5)==null?"":n.group(5),""));
+    }
+}

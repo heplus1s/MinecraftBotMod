@@ -9,7 +9,7 @@ import java.util.*;
 public record Employment(UUID contractId, UUID bot, UUID employer, Scheme scheme, Terms terms,
                          long nextPeriod, int consecutiveMisses) {
     public enum Scheme { BUYOUT, WAGED, INDEPENDENT }
-    public enum Receipt { PAID, INSUFFICIENT, UNKNOWN, SERVER_UNAVAILABLE }
+    public enum Receipt { PAID, INSUFFICIENT, NOT_FOUND, UNKNOWN, SERVER_UNAVAILABLE }
     public record Terms(BigDecimal wages, long interval, int allowedMisses) {
         public Terms {
             Objects.requireNonNull(wages);
@@ -22,9 +22,10 @@ public record Employment(UUID contractId, UUID bot, UUID employer, Scheme scheme
         Objects.requireNonNull(contractId); Objects.requireNonNull(bot); Objects.requireNonNull(scheme);
         if (nextPeriod<0 || consecutiveMisses<0 || bot.equals(employer))
             throw new IllegalArgumentException("invalid contract");
-        if ((scheme==Scheme.INDEPENDENT)!=(employer==null) || (scheme==Scheme.WAGED)!=(terms!=null)
-                || (scheme!=Scheme.WAGED && (nextPeriod!=0 || consecutiveMisses!=0))
-                || (scheme==Scheme.WAGED && consecutiveMisses>=terms.allowedMisses()))
+        if ((scheme==Scheme.INDEPENDENT)!=(employer==null) || (scheme==Scheme.WAGED && terms==null)
+                || (scheme==Scheme.INDEPENDENT && terms!=null)
+                || (terms==null && (nextPeriod!=0 || consecutiveMisses!=0))
+                || (terms!=null && (nextPeriod==0 || consecutiveMisses>=terms.allowedMisses())))
             throw new IllegalArgumentException("invalid payroll state");
     }
     public static Employment waged(UUID contractId,UUID bot,UUID employer,Terms terms,long start) {
@@ -34,9 +35,16 @@ public record Employment(UUID contractId, UUID bot, UUID employer, Scheme scheme
     public static Employment buyout(UUID contractId,UUID bot,UUID owner) {
         return new Employment(contractId,bot,owner,Scheme.BUYOUT,null,0,0);
     }
+    public static Employment buyoutWithStipend(UUID contractId, UUID bot, UUID owner,
+                                               WagePricing.ContractPrice stipend, long start) {
+        if(start<0 || !stipend.worker().equals(bot) || stipend.interval()!=WagePricing.SERVER_MONTH_TICKS)
+            throw new IllegalArgumentException("invalid buyout stipend");
+        return new Employment(contractId,bot,owner,Scheme.BUYOUT,new Terms(stipend.wage(),stipend.interval(),100),
+                Math.addExact(start,stipend.interval()),0);
+    }
     /** Request after full period. Never debit more than this reference amount, never debit another user. */
     public Optional<Wage> due(long now) {
-        if (scheme!=Scheme.WAGED || now<nextPeriod) return Optional.empty();
+        if (terms==null || now<nextPeriod) return Optional.empty();
         return Optional.of(new Wage(employer,bot,terms.wages(),nextPeriod,"worker-wages:"+contractId+":"+nextPeriod));
     }
     /** An unknown/failed service is not an unpaid period, and blocks treating any later due as a separate failure.
@@ -46,13 +54,14 @@ public record Employment(UUID contractId, UUID bot, UUID employer, Scheme scheme
         Objects.requireNonNull(result);
         var wage=due(now);
         if (wage.isEmpty() || !wage.get().reference().equals(reference)
-                || result==Receipt.UNKNOWN || result==Receipt.SERVER_UNAVAILABLE) return this;
+                || (result!=Receipt.PAID && result!=Receipt.INSUFFICIENT)) return this;
         int misses=result==Receipt.PAID ? 0 : consecutiveMisses+1;
-        if (misses>=terms.allowedMisses())
+        if (scheme==Scheme.WAGED && misses>=terms.allowedMisses())
             return new Employment(contractId,bot,null,Scheme.INDEPENDENT,null,0,0);
+        if (scheme==Scheme.BUYOUT) misses=Math.min(misses,terms.allowedMisses()-1);
         long elapsed=now-nextPeriod;
         long steps=Math.addExact(elapsed/terms.interval(),1);
         long future=Math.addExact(nextPeriod,Math.multiplyExact(steps,terms.interval()));
-        return new Employment(contractId,bot,employer,Scheme.WAGED,terms,future,misses);
+        return new Employment(contractId,bot,employer,scheme,terms,future,misses);
     }
 }
