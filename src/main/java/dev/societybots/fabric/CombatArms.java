@@ -141,7 +141,7 @@ public final class CombatArms {
          if (CombatBoundary.autonomous(var0)
             && QuickWarOrders.fireAllowed(var3.getServer(), var0.getUuid())
             && var2.test(var1)
-            && CombatBoundary.target(var0, var1, false)
+            && CombatBoundary.rangedTarget(var0, var1)
             && var0.canSee(var1)) {
             ItemStack var5 = var0.getMainHandStack();
             if (ranged(var5) && !(var0.squaredDistanceTo(var1) > reach(var0, 0.0))) {
@@ -279,9 +279,13 @@ public final class CombatArms {
 
          for (CombatArms.Contact var22 : var21) {
             Entity var24 = var22.entity;
-            if (var24 instanceof LivingEntity var25 && var5.test(var25) && CombatBoundary.target(var1, var24, false)) {
+            if (var24 instanceof LivingEntity var25 && var5.test(var25) && CombatBoundary.rangedTarget(var1, var24)) {
                if (!var6 && !var7) {
-                  if (var11.add(var24.getUuid()) && var25.damage(projectile(var0, var1, false), var10) && var9) {
+                  if (var11.add(var24.getUuid())
+                     && CombatBoundary.rangedTarget(var1, var25)
+                     && var25.damage(projectile(var0, var1, false), var10)
+                     && var9
+                     && CombatBoundary.rangedTarget(var1, var25)) {
                      var25.setOnFireFor(5);
                   }
 
@@ -317,15 +321,19 @@ public final class CombatArms {
       var0.spawnParticles(var5 ? ParticleTypes.FIREWORK : ParticleTypes.WITCH, var2.x, var2.y, var2.z, 15, 0.35, 0.35, 0.35, 0.01);
 
       for (LivingEntity var9 : var0.getEntitiesByClass(
-         LivingEntity.class, new Box(var2, var2).expand(var7), var2x -> var4.test(var2x) && CombatBoundary.target(var1, var2x, false)
+         LivingEntity.class, new Box(var2, var2).expand(var7), var2x -> var4.test(var2x) && CombatBoundary.rangedTarget(var1, var2x)
       )) {
          Vec3d var11 = var9.getBoundingBox().getCenter();
          double var12 = 1.0 - var11.distanceTo(var2) / var7;
-         if (!(var12 <= 0.0) && clear(var0, var1, var2, var11) && var6.add(var9.getUuid())) {
+         if (var12 > 0.0 && clear(var0, var1, var2, var11)
+            && CombatBoundary.rangedTarget(var1, var9) && var6.add(var9.getUuid())) {
             if (var5) {
                var9.damage(projectile(var0, var1, true), (5 + 2 * Math.min(7, var3.getSubNbt("Fireworks").getList("Explosions", 10).size())) * (float)var12);
             } else {
                for (StatusEffectInstance var14 : PotionUtil.getPotionEffects(var3)) {
+                  if (!CombatBoundary.rangedTarget(var1, var9)) {
+                     break;
+                  }
                   int var16 = Math.min(1, var14.getAmplifier());
                   if (var14.getEffectType() == StatusEffects.INSTANT_DAMAGE) {
                      var14.getEffectType().applyInstantEffect(var1, var1, var9, var16, var12);

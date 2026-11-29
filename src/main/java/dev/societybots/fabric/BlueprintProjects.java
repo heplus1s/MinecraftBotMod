@@ -67,6 +67,7 @@ public final class BlueprintProjects extends PersistentState {
    static boolean plan(ServerPlayerEntity var0, ServerPlayerEntity var1, UUID var2, String var3, BlockPos var4, BlockPos var5, BlockPos var6) {
       ServerWorld var7 = var0.getServerWorld();
       MinecraftServer var8 = var7.getServer();
+      long acceptedEpoch = TerritoryTransferCleanup.bindingEpoch(var7);
       if (var5.equals(var6) || !var5.isWithinDistance(var6, 24.0) || !var4.isWithinDistance(var6, 24.0) || !boxes(var7, var0.getUuid(), var5, var6)) {
          say(var0, var1.getGameProfile().getName(), "仓库与工地料箱须是不同的、已加载且有权限的单箱或木桶，彼此距不超过 24 格。");
          return true;
@@ -86,7 +87,14 @@ public final class BlueprintProjects extends PersistentState {
                   } else {
                      try {
                         List var12 = parse(var10x, var9.keySet());
-                        List var13 = compile(var9, var12, var4, var2xxx -> LandAuthority.mayDoExplicitWork(var7, var0.getUuid(), var2xxx));
+                        UUID owner = var0.getUuid();
+                        if (TerritoryTransferCleanup.invalidatedBinding(var7, owner, var5, acceptedEpoch)
+                              || TerritoryTransferCleanup.invalidatedBinding(var7, owner, var6, acceptedEpoch)) {
+                           throw new IllegalArgumentException("仓库或料箱所属领地已易主");
+                        }
+                        List<BlueprintCatalog.Cell> var13 = compile(var9, var12, var4,
+                              point -> !TerritoryTransferCleanup.invalidatedBinding(var7, owner, point, acceptedEpoch)
+                                    && LandAuthority.mayDoExplicitWork(var7, owner, point));
                         add(var7, var0, var1, var2, var5, var6, var13);
                      } catch (IllegalArgumentException var14) {
                         say(var0, var11, "未开工：" + var14.getMessage());
@@ -275,7 +283,7 @@ public final class BlueprintProjects extends PersistentState {
                .values()
                .stream()
                .anyMatch(
-                  var5x -> !var5x.finished()
+                  var5x -> !var5x.finished() && exists(var0, var5x.id)
                      && (
                         var5x.employer.equals(var1.getUuid())
                            || var5x.foreman.equals(var2.getUuid()) && !var5x.autonomous
@@ -292,6 +300,7 @@ public final class BlueprintProjects extends PersistentState {
                String var8 = var2.getGameProfile().getName();
                BlueprintProjects.Project var9 = new BlueprintProjects.Project(UUID.randomUUID(), var1.getUuid(), var2.getUuid(), var3, var8, var4, var5, var6);
 
+               var9.territoryEpoch = TerritoryTransferCleanup.bindingEpoch(var0);
                for (int var10 = 0; var10 < var6.size(); var10++) {
                   BlueprintCatalog.Cell var11 = (BlueprintCatalog.Cell)var6.get(var10);
                   BlockState var12 = var0.getBlockState(var11.pos());
@@ -333,7 +342,7 @@ public final class BlueprintProjects extends PersistentState {
          && !LiveWork.busy(var0, var1)
          && !MilitaryWork.busy(var0, var1)) {
          for (ServerWorld var2 : var0.getWorlds()) {
-            if (get(var2).projects.values().stream().anyMatch(var1x -> !var1x.finished() && !var1x.autonomous && var1x.foreman.equals(var1))) {
+            if (get(var2).projects.values().stream().anyMatch(var1x -> !var1x.finished() && !var1x.autonomous && var1x.foreman.equals(var1) && exists(var2, var1x.id))) {
                return true;
             }
          }
@@ -346,7 +355,7 @@ public final class BlueprintProjects extends PersistentState {
 
    static Map<Item, Integer> villageRequirements(ServerWorld var0, UUID var1) {
       BlueprintProjects.Project var2 = get(var0).projects.get(var1);
-      if (var2 != null && var2.autonomous && !var2.finished()) {
+      if (var2 != null && var2.autonomous && !var2.finished() && !territoryRevoked(var0, var2)) {
          Map<Item, Integer> var3 = remaining(var2);
          stock(var0, var2.staging, permit(var0, var2)).forEach((var1x, var2x) -> var3.computeIfPresent(var1x, (var1xx, var2xx) -> Math.max(0, var2xx - var2x)));
          inTransit(var0, var2).forEach((var1x, var2x) -> var3.computeIfPresent(var1x, (var1xx, var2xx) -> Math.max(0, var2xx - var2x)));
@@ -358,7 +367,7 @@ public final class BlueprintProjects extends PersistentState {
 
    static boolean finished(ServerWorld var0, UUID var1) {
       BlueprintProjects.Project var2 = get(var0).projects.get(var1);
-      return var2 != null && var2.finished();
+      return var2 != null && var2.finished() && !territoryRevoked(var0, var2);
    }
 
    static UUID startVillage(ServerWorld var0, ServerPlayerEntity var1, BlockPos var2, BlockPos var3, List<BlueprintCatalog.Cell> var4) {
@@ -378,7 +387,7 @@ public final class BlueprintProjects extends PersistentState {
                .values()
                .stream()
                .anyMatch(
-                  var4x -> !var4x.finished()
+                  var4x -> !var4x.finished() && exists(var0, var4x.id)
                      && (
                         var4x.foreman.equals(var5)
                            || var4x.staging.equals(var3)
@@ -399,6 +408,7 @@ public final class BlueprintProjects extends PersistentState {
                UUID.randomUUID(), var5, var5, UUID.randomUUID(), var1.getGameProfile().getName(), var2, var3, var4
             );
             var7.autonomous = true;
+            var7.territoryEpoch = TerritoryTransferCleanup.bindingEpoch(var0);
 
             try {
                assignCrew(var0, var7);
@@ -432,7 +442,7 @@ public final class BlueprintProjects extends PersistentState {
          .projects
          .values()
          .stream()
-         .anyMatch(var1x -> !var1x.finished() && (var1x.positions.containsKey(var1) || var1x.warehouse.equals(var1) || var1x.staging.equals(var1)));
+         .anyMatch(var1x -> !var1x.finished() && exists(var0, var1x.id) && (var1x.positions.containsKey(var1) || var1x.warehouse.equals(var1) || var1x.staging.equals(var1)));
    }
 
    static void retireFinishedVillages(ServerWorld var0, Set<UUID> var1) {
@@ -453,10 +463,39 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
+   static Set<UUID> invalidateTerritory(ServerWorld world, UUID formerOwner, net.minecraft.util.math.ChunkPos parcel) {
+      BlueprintProjects state = get(world);
+      Set<UUID> removed = new HashSet<>();
+      state.projects.entrySet().removeIf(entry -> {
+         Project project = entry.getValue();
+         if (!formerOwner.equals(project.employer)) return false;
+         if (!TerritorialWorkInvalidation.contains(parcel, project.warehouse)
+               && !TerritorialWorkInvalidation.contains(parcel, project.staging)
+               && project.positions.keySet().stream().noneMatch(pos -> TerritorialWorkInvalidation.contains(parcel, pos))) return false;
+         removed.add(entry.getKey());
+         // Position ownership just changed: clear the old leases, never place or return their physical cargo.
+         project.leases.clear();
+         return true;
+      });
+      if (!removed.isEmpty()) state.markDirty();
+      return removed;
+   }
+
+   public static boolean exists(ServerWorld world, UUID project) {
+      Project state = project == null ? null : get(world).projects.get(project);
+      return state != null && state.parcelRepresentatives.stream().noneMatch(pos ->
+            TerritoryTransferCleanup.revokedBinding(world, state.employer, pos, state.territoryEpoch));
+   }
+
+   private static boolean territoryRevoked(ServerWorld world, Project project) {
+      return project.parcelRepresentatives.stream().anyMatch(pos ->
+            TerritoryTransferCleanup.invalidatedBinding(world, project.employer, pos, project.territoryEpoch));
+   }
+
    private static Predicate<BlockPos> permit(ServerWorld var0, BlueprintProjects.Project var1) {
-      return var1.autonomous
-         ? var2 -> VillageSettlements.mayBuild(var0, var1.employer, var2)
-         : var2 -> LandAuthority.mayDoExplicitWork(var0, var1.employer, var2);
+      return pos -> !TerritoryTransferCleanup.fenced(var0, var1.employer, pos)
+         && (var1.autonomous ? VillageSettlements.mayBuild(var0, var1.employer, pos)
+                             : LandAuthority.mayDoExplicitWork(var0, var1.employer, pos));
    }
 
    private static void assignCrew(ServerWorld var0, BlueprintProjects.Project var1) {
@@ -557,6 +596,7 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    private static boolean scope(ServerWorld var0, BlueprintProjects.Project var1) {
+      if (territoryRevoked(var0, var1)) return false;
       if (var1.validatedTick != var0.getTime()) {
          var1.validatedTick = var0.getTime();
          MinecraftServer var2 = var0.getServer();
@@ -858,7 +898,7 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    public static boolean crewAssigned(ServerWorld var0, UUID var1) {
-      return get(var0).projects.values().stream().anyMatch(var2 -> !var2.finished() && var2.crew.containsKey(var1) && (!var2.autonomous || scope(var0, var2)));
+      return get(var0).projects.values().stream().anyMatch(var2 -> !var2.finished() && exists(var0, var2.id) && var2.crew.containsKey(var1) && (!var2.autonomous || scope(var0, var2)));
    }
 
    public static boolean isBox(ServerWorld var0, BlueprintProjects.Task var1) {
@@ -1102,6 +1142,7 @@ public final class BlueprintProjects extends PersistentState {
          var5.putUuid("foreman", var3.foreman);
          var5.putUuid("contract", var3.contract);
          var5.putBoolean("autonomous", var3.autonomous);
+         var5.putLong("territoryEpoch", var3.territoryEpoch);
          var5.putString("name", var3.name);
          var5.putLong("warehouse", var3.warehouse.asLong());
          var5.putLong("staging", var3.staging.asLong());
@@ -1167,6 +1208,7 @@ public final class BlueprintProjects extends PersistentState {
                   var6
                );
                var13.autonomous = var4.getBoolean("autonomous");
+               var13.territoryEpoch = var4.getLong("territoryEpoch");
                BitSet var14 = BitSet.valueOf(var4.getLongArray("finished"));
 
                for (int var15 = var14.nextSetBit(0); var15 >= 0 && var15 < var6.size(); var15 = var14.nextSetBit(var15 + 1)) {
@@ -1220,6 +1262,8 @@ public final class BlueprintProjects extends PersistentState {
       final BlockPos staging;
       final List<BlueprintCatalog.Cell> cells;
       final Map<BlockPos, Integer> positions = new HashMap<>();
+      final List<BlockPos> parcelRepresentatives;
+      long territoryEpoch;
       final BitSet done = new BitSet();
       final Map<Integer, BlueprintProjects.Lease> leases = new HashMap<>();
       final Map<UUID, Boolean> crew = new LinkedHashMap<>();
@@ -1241,9 +1285,15 @@ public final class BlueprintProjects extends PersistentState {
          this.cells = List.copyOf(var8);
          this.remaining = var8.size();
 
+         Map<Long, BlockPos> parcels = new HashMap<>();
+         parcels.put(net.minecraft.util.math.ChunkPos.toLong(var6), var6);
+         parcels.put(net.minecraft.util.math.ChunkPos.toLong(var7), var7);
          for (int var9 = 0; var9 < var8.size(); var9++) {
-            this.positions.put(((BlueprintCatalog.Cell)var8.get(var9)).pos(), var9);
+            BlockPos pos = var8.get(var9).pos();
+            this.positions.put(pos, var9);
+            parcels.putIfAbsent(net.minecraft.util.math.ChunkPos.toLong(pos), pos);
          }
+         this.parcelRepresentatives = List.copyOf(parcels.values());
       }
 
       boolean finished() {

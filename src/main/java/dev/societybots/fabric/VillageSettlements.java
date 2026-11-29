@@ -165,7 +165,9 @@ public final class VillageSettlements extends PersistentState {
             boolean var8 = LightBuyerAccess.liveIndependent(var4);
             if (var8 && LiveNobility.mayLead(var1, var5)) {
                if (var7 != null && var7.job != null) {
-                  if (BlueprintProjects.finished(var0, var7.job)) {
+                  if (!BlueprintProjects.exists(var0, var7.job)) {
+                     var6.record(new Town(var5, var7.center, var7.phase, null, var7.firstHome));
+                  } else if (BlueprintProjects.finished(var0, var7.job)) {
                      int var30 = var7.phase + 1;
                      var6.record(new VillageSettlements.Town(var5, var7.center, var30, null, var7.firstHome));
                   } else {
@@ -250,7 +252,7 @@ public final class VillageSettlements extends PersistentState {
                                                 var44,
                                                 var2x -> mayBuild(var0, var5, var2x)
                                              );
-                                             if (!var22.stream().anyMatch(var2x -> !var0.getBlockState(var2x.pos()).isAir() || var6.homeTaken(var2x.pos()))) {
+                                             if (!var22.stream().anyMatch(var2x -> !var0.getBlockState(var2x.pos()).isAir() || var6.homeTaken(var0, var2x.pos()))) {
                                                 Predicate<BlockPos> var23 = var2x -> mayBuild(var0, var5, var2x);
                                                 Map<Item, Integer> var24 = BlueprintCatalog.materials(var22);
                                                 long var25 = var24.values().stream().mapToLong(Integer::longValue).sum();
@@ -327,7 +329,8 @@ public final class VillageSettlements extends PersistentState {
    }
 
    static boolean mayBuild(ServerWorld var0, UUID var1, BlockPos var2) {
-      return available(var0, var2) && VillageLandPurchases.owns(var0, var1, var2) && LandAuthority.mayWorkAsOwner(var0, var1, var2);
+      return !TerritoryTransferCleanup.fenced(var0, var1, var2) && available(var0, var2)
+            && VillageLandPurchases.owns(var0, var1, var2) && LandAuthority.mayWorkAsOwner(var0, var1, var2);
    }
 
    private static boolean canSpend(BigInteger var0, long var1, int var3, long var4) {
@@ -973,6 +976,12 @@ public final class VillageSettlements extends PersistentState {
          BlockPos var6 = var2.center.west().north(2);
          BlockPos var7 = var2.center.east().north(2);
          if (var5 != null) {
+            if (!BlueprintProjects.exists(var0, var5)) {
+               var1.repairJobs.remove(var4);
+               var1.repairTargets.remove(var4);
+               var1.markDirty();
+               return false;
+            }
             if (BlueprintProjects.finished(var0, var5)) {
                for (BlockPos var13 : var1.repairTargets.getOrDefault(var4, Set.of())) {
                   VillageSettlements.WarDamage var16 = var1.warDamage.get(var13);
@@ -1332,6 +1341,13 @@ public final class VillageSettlements extends PersistentState {
    private static VillageSettlements.HomeStep resolveHome(ServerWorld var0, UUID var1, UUID var2, int var3, BlockPos var4, Map<Item, Integer> var5) {
       VillageSettlements var6 = get(var0);
       VillageSettlements.Home var7 = var6.homes.get(var1);
+      if (var7 != null && homeRevoked(var0, var6, var1, var7)) {
+         // Pending title changes pause placement; confirmed revocations cannot resume after a failed save.
+         if (!confirmedHomeRevocation(var0, var6, var1, var7)) return null;
+         var6.homes.remove(var1);
+         var6.markDirty();
+         var7 = null;
+      }
       if (var7 != null && !var2.equals(var7.permit)) {
          if (var7.next < var7.queue.size() && (var3 == 3 || !var1.equals(var2))) {
             return null;
@@ -1440,11 +1456,11 @@ public final class VillageSettlements extends PersistentState {
                            if (!var22.stream()
                                  .anyMatch(
                                     var2x -> !var0.getBlockState(var2x.pos()).isAir()
-                                       || var6.homeTaken(var2x.pos())
+                                       || var6.homeTaken(var0, var2x.pos())
                                        || BlueprintProjects.reserved(var0, var2x.pos())
                                  )
                               && var0.getBlockState(var20.down()).isSolidBlock(var0, var20.down())) {
-                              var7 = new VillageSettlements.Home(var2, var20, var18.id(), var16, 0, var22);
+                              var7 = new VillageSettlements.Home(var2, var20, var18.id(), var16, 0, var22, TerritoryTransferCleanup.bindingEpoch(var0));
                               var6.homes.put(var1, var7);
                               var6.markDirty();
                               break;
@@ -1488,7 +1504,7 @@ public final class VillageSettlements extends PersistentState {
                   }
                }
 
-               var1.homes.put(var2, new VillageSettlements.Home(var3, var7.origin, var7.template, var7.tier, var9, var7.queue));
+               var1.homes.put(var2, new VillageSettlements.Home(var3, var7.origin, var7.template, var7.tier, var9, var7.queue, var7.territoryEpoch));
                var1.markDirty();
                return null;
             }
@@ -1514,13 +1530,35 @@ public final class VillageSettlements extends PersistentState {
       }
    }
 
-   private boolean homeTaken(BlockPos var1) {
-      return this.homes.values().stream().anyMatch(var1x -> var1x.queue.stream().anyMatch(var1xx -> var1xx.pos().equals(var1)));
+   private boolean homeTaken(ServerWorld world, BlockPos pos) {
+      return this.homes.entrySet().stream().anyMatch(entry ->
+            !confirmedHomeRevocation(world, this, entry.getKey(), entry.getValue())
+            && entry.getValue().queue.stream().anyMatch(cell -> cell.pos().equals(pos)));
    }
 
    private static WorkSites.Pin approvedHousing(ServerPlayerEntity var0, UUID var1) throws IOException {
       String var2 = LightBuyerAccess.registeredName(var0.getServer(), var1);
       return WorkSites.get(var0, WorkSites.Kind.AREA, "居所_" + var2);
+   }
+
+   private static boolean homeRevoked(ServerWorld world, VillageSettlements state, UUID resident, Home home) {
+      UUID mayor = state.settledResidents.get(resident);
+      return home.queue.stream().anyMatch(cell -> {
+         BlockPos pos = cell.pos();
+         return TerritoryTransferCleanup.invalidatedBinding(world, home.permit, pos, home.territoryEpoch)
+             || TerritoryTransferCleanup.invalidatedBinding(world, resident, pos, home.territoryEpoch)
+             || mayor != null && TerritoryTransferCleanup.invalidatedBinding(world, mayor, pos, home.territoryEpoch);
+      });
+   }
+
+   private static boolean confirmedHomeRevocation(ServerWorld world, VillageSettlements state, UUID resident, Home home) {
+      UUID mayor = state.settledResidents.get(resident);
+      return home.queue.stream().anyMatch(cell -> {
+         BlockPos pos = cell.pos();
+         return TerritoryTransferCleanup.revokedBinding(world, home.permit, pos, home.territoryEpoch)
+             || TerritoryTransferCleanup.revokedBinding(world, resident, pos, home.territoryEpoch)
+             || mayor != null && TerritoryTransferCleanup.revokedBinding(world, mayor, pos, home.territoryEpoch);
+      });
    }
 
    private static boolean homePermission(ServerWorld var0, UUID var1, UUID var2, int var3, BlockPos var4) {
@@ -1562,7 +1600,7 @@ public final class VillageSettlements extends PersistentState {
    private static boolean placePrivateHome(ServerWorld var0, UUID var1, UUID var2, int var3, BlockPos var4, ItemStack var5) {
       VillageSettlements var6 = get(var0);
       VillageSettlements.Home var7 = var6.homes.get(var1);
-      if (var7 != null && var2.equals(var7.permit) && var7.next < var7.queue.size()) {
+      if (var7 != null && !homeRevoked(var0, var6, var1, var7) && var2.equals(var7.permit) && var7.next < var7.queue.size()) {
          BlueprintCatalog.Cell var8 = var7.queue.get(var7.next);
          if (var8.pos().equals(var4) && !machine(var8.state()) && machineryClear(var0, var4) && !BlueprintProjects.reserved(var0, var4)) {
             UUID var9 = var2;
@@ -1596,7 +1634,7 @@ public final class VillageSettlements extends PersistentState {
                         rememberConstruction(var0, var9, var11.pos(), var11.state());
                      }
 
-                     var6.homes.put(var1, new VillageSettlements.Home(var2, var7.origin, var7.template, var7.tier, var7.next + 1, var7.queue));
+                     var6.homes.put(var1, new VillageSettlements.Home(var2, var7.origin, var7.template, var7.tier, var7.next + 1, var7.queue, var7.territoryEpoch));
                      var6.markDirty();
                      return true;
                   }
@@ -2150,6 +2188,48 @@ public final class VillageSettlements extends PersistentState {
       }
    }
 
+   static void invalidateTerritory(ServerWorld world, UUID formerOwner, net.minecraft.util.math.ChunkPos parcel, Set<UUID> removedProjects) {
+      VillageSettlements state = get(world);
+      Set<UUID> revokedResidents = new HashSet<>();
+      boolean changed = state.homes.entrySet().removeIf(entry -> {
+         Home home = entry.getValue();
+         boolean revoked = (formerOwner.equals(home.permit()) || formerOwner.equals(entry.getKey())
+                  || formerOwner.equals(state.settledResidents.get(entry.getKey())))
+               && (TerritorialWorkInvalidation.contains(parcel, home.origin())
+                  || home.queue().stream().anyMatch(cell -> TerritorialWorkInvalidation.contains(parcel, cell.pos())));
+         if (revoked) revokedResidents.add(entry.getKey());
+         return revoked;
+      });
+      for (var entry : state.towns.entrySet()) {
+         Town town = entry.getValue();
+         boolean revokedJob = removedProjects.contains(town.job());
+         boolean revokedHome = formerOwner.equals(entry.getKey()) && TerritorialWorkInvalidation.contains(parcel, town.firstHome());
+         if (revokedJob || revokedHome) {
+            entry.setValue(new Town(town.mayor(), town.center(), town.phase(),
+                  revokedJob ? null : town.job(), revokedHome ? null : town.firstHome()));
+            changed = true;
+         }
+      }
+      UUID repairJob = state.repairJobs.get(formerOwner);
+      if (removedProjects.contains(repairJob) || state.repairTargets.getOrDefault(formerOwner, Set.of()).stream()
+            .anyMatch(pos -> TerritorialWorkInvalidation.contains(parcel, pos))) {
+         state.repairJobs.remove(formerOwner);
+         state.repairTargets.remove(formerOwner);
+         changed = true;
+      }
+      changed |= state.warDamage.entrySet().removeIf(entry -> formerOwner.equals(entry.getValue().owner())
+            && TerritorialWorkInvalidation.contains(parcel, entry.getKey()));
+      // Stop only routes whose former authority was revoked, not the winner's valid approach.
+      var walks = WALKS.get(world);
+      if (walks != null) walks.entrySet().removeIf(entry -> {
+         if (!revokedResidents.contains(entry.getKey()) && !(formerOwner.equals(entry.getKey())
+               && TerritorialWorkInvalidation.contains(parcel, entry.getValue().destination()))) return false;
+         entry.getValue().stop();
+         return true;
+      });
+      if (changed) state.markDirty();
+   }
+
    private void pruneProjects(ServerWorld var1) {
       HashSet var2 = new HashSet();
 
@@ -2206,6 +2286,7 @@ public final class VillageSettlements extends PersistentState {
          var3x.putString("template", var2x.template);
          var3x.putInt("tier", var2x.tier);
          var3x.putInt("next", var2x.next);
+         var3x.putLong("territoryEpoch", var2x.territoryEpoch);
          NbtList var4 = new NbtList();
 
          for (BlueprintCatalog.Cell var5x : var2x.queue) {
@@ -2311,7 +2392,7 @@ public final class VillageSettlements extends PersistentState {
                   .putIfAbsent(
                      var26.getUuid("resident"),
                      new VillageSettlements.Home(
-                        var26.getUuid("permit"), BlockPos.fromLong(var26.getLong("origin")), var26.getString("template"), var9, var8, List.copyOf(var10)
+                        var26.getUuid("permit"), BlockPos.fromLong(var26.getLong("origin")), var26.getString("template"), var9, var8, List.copyOf(var10), var26.getLong("territoryEpoch")
                      )
                   );
             }
@@ -2379,7 +2460,7 @@ public final class VillageSettlements extends PersistentState {
       return var1;
    }
 
-   private record Home(UUID permit, BlockPos origin, String template, int tier, int next, List<BlueprintCatalog.Cell> queue) {
+   private record Home(UUID permit, BlockPos origin, String template, int tier, int next, List<BlueprintCatalog.Cell> queue, long territoryEpoch) {
    }
 
    public record HomeStep(BlockPos target, Item material, int count) {

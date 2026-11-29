@@ -252,6 +252,8 @@ final class WorkWalk {
       }
    }
 
+   BlockPos destination() { return target; }
+
    void stop() {
       this.motion.stop();
    }

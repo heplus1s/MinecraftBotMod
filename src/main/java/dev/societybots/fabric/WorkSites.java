@@ -15,6 +15,9 @@ import net.minecraft.text.Text;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.ChunkPos;
+import net.minecraft.server.MinecraftServer;
+import java.nio.channels.FileChannel;
 import net.minecraft.util.WorldSavePath;
 
 /** Private named areas and depots. A marker never grants land permission. */
@@ -100,6 +103,14 @@ final class WorkSites {
                 say(owner,"该类型的标记已满。"); return 0;
             }
             var pin=new Pin(kind,world.getRegistryKey().getValue().toString(),pos,radius);
+            int minX=(pos.getX()-radius)>>4, maxX=(pos.getX()+radius)>>4;
+            int minZ=(pos.getZ()-radius)>>4, maxZ=(pos.getZ()+radius)>>4;
+            for (int x=minX;x<=maxX;x++) for(int z=minZ;z<=maxZ;z++) {
+                if (TerritoryTransferCleanup.fenced(world, owner.getUuid(),
+                      new BlockPos(x<<4, pos.getY(), z<<4))) {
+                    say(owner,"领地正在交接，暂不能登记该工区。"); return 0;
+                }
+            }
             p.setProperty(id,kind+" "+pin.dimension()+" "+pos.getX()+" "+pos.getY()+" "+pos.getZ()+" "+radius);
             temp=Files.createTempFile(file.getParent(),"worksites-",".tmp");
             try(var writer=Files.newBufferedWriter(temp)) { p.store(writer,"Private Bot worksite pins"); }
@@ -110,11 +121,36 @@ final class WorkSites {
             say(owner,"无法登记：标记文件不可用。"); return 0;
         } finally { if(temp!=null) try { Files.deleteIfExists(temp); } catch(IOException ignored) {} }
     }
-    private static Path path(ServerPlayerEntity owner) {
-        return owner.getServer().getSavePath(WorldSavePath.ROOT).resolve("societybots-worksites.properties");
+    static boolean touches(Pin pin, ChunkPos parcel) {
+        return WorkFootprint.overlaps(pin.position().getX(), pin.position().getZ(), pin.radius(), parcel.x, parcel.z);
     }
-    private static Properties read(ServerPlayerEntity owner) throws IOException {
-        var file=path(owner);
+    static void invalidateTerritory(ServerWorld world, UUID formerOwner, ChunkPos parcel) throws IOException {
+        Path file=path(world.getServer());
+        var props=read(file);
+        String prefix=formerOwner+":";
+        boolean changed=false;
+        for (String key : props.stringPropertyNames()) {
+            if (!key.startsWith(prefix)) continue;
+            Pin pin=decode(props.getProperty(key));
+            if (pin.in(world) && touches(pin,parcel)) {
+                props.remove(key);
+                changed=true;
+            }
+        }
+        if (!changed) return;
+        Path temp=Files.createTempFile(file.getParent(),"worksites-war-",".tmp");
+        try {
+            try (var writer=Files.newBufferedWriter(temp)) { props.store(writer,"Private Bot worksite pins"); }
+            try (var channel=FileChannel.open(temp,StandardOpenOption.WRITE)) { channel.force(true); }
+            Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        } finally { Files.deleteIfExists(temp); }
+    }
+    private static Path path(ServerPlayerEntity owner) { return path(owner.getServer()); }
+    private static Path path(MinecraftServer server) {
+        return server.getSavePath(WorldSavePath.ROOT).resolve("societybots-worksites.properties");
+    }
+    private static Properties read(ServerPlayerEntity owner) throws IOException { return read(path(owner)); }
+    private static Properties read(Path file) throws IOException {
         var props=new Properties();
         if(Files.notExists(file)) return props;
         if(Files.size(file)>262_144) throw new IOException("pin file too large");

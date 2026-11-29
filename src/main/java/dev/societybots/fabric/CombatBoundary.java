@@ -22,6 +22,8 @@ import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.entity.damage.DamageSource;
+import net.minecraft.entity.damage.DamageTypes;
 import net.minecraft.entity.mob.Angerable;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -31,6 +33,7 @@ import net.minecraft.item.AxeItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.SwordItem;
 import net.minecraft.registry.Registries;
+import net.minecraft.registry.tag.DamageTypeTags;
 import net.minecraft.registry.tag.FluidTags;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.network.ServerPlayerInteractionManager;
@@ -104,6 +107,45 @@ public final class CombatBoundary {
       }
 
       return false;
+   }
+
+   /**
+    * Check when each ranged effect is about to land, not just when choosing a target.
+    * The target lookup includes current diplomacy (and denies unknown subjects).
+    */
+   public static boolean rangedTarget(Entity actor, Entity victim) {
+      return autonomous(actor)
+         && victim instanceof LivingEntity
+         && allowsRangedVictim(actor.isTeammate(victim), target(actor, victim, false));
+   }
+
+   static boolean allowsRangedVictim(boolean vanillaTeammates, boolean recognizedEnemy) {
+      return !vanillaTeammates && recognizedEnemy;
+   }
+
+   /** A vanilla projectile's provenance is its owner, never the victim or its nominal target. */
+   public static boolean mayApplyIndirectEffect(Entity direct, Entity attacker, Entity victim) {
+      if (direct instanceof ProjectileEntity projectile) {
+         Entity owner = projectile.getOwner();
+         if (autonomous(owner) && !rangedTarget(owner, victim)) {
+            return false;
+         }
+      }
+      if (autonomous(attacker) && !rangedTarget(attacker, victim)) {
+         return false;
+      }
+      return !autonomous(direct) || rangedTarget(direct, victim);
+   }
+
+   public static boolean mayApplyIndirectDamage(DamageSource source, Entity victim) {
+      Entity direct = source.getSource();
+      if (!(direct instanceof ProjectileEntity)
+         && !source.isIn(DamageTypeTags.IS_PROJECTILE)
+         && !source.isOf(DamageTypes.FIREWORKS)
+         && !source.isOf(DamageTypes.INDIRECT_MAGIC)) {
+         return true;
+      }
+      return mayApplyIndirectEffect(direct, source.getAttacker(), victim);
    }
 
    public static boolean meleeWeapon(ItemStack var0) {

@@ -1,5 +1,7 @@
 package dev.societybots.fabric;
 
+import dev.societybots.core.TerritoryTransferJournal.Change;
+import dev.societybots.core.TerritoryTransferJournal.Parcel;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.util.UUID;
@@ -85,6 +87,26 @@ final class WarLandBridge {
       }
    }
 
+   static UUID confirmedOwner(MinecraftServer server, Parcel parcel) {
+      if (Access.CONFIRMED_OWNER == null || server == null || !server.isOnThread()) return null;
+      try {
+         return (UUID)Access.CONFIRMED_OWNER.invoke(null, server, parcel.dimension(), parcel.chunkX(), parcel.chunkZ());
+      } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
+         return null;
+      }
+   }
+
+   static boolean confirmed(MinecraftServer server, Change intent) {
+      if (Access.CONFIRMED_TRANSFER == null || server == null || !server.isOnThread()) return false;
+      Parcel parcel = intent.parcel();
+      try {
+         return Boolean.TRUE.equals(Access.CONFIRMED_TRANSFER.invoke(null, server, parcel.dimension(),
+                 parcel.chunkX(), parcel.chunkZ(), intent.oldOwner(), intent.winner(), intent.operation()));
+      } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
+         return false;
+      }
+   }
+
    private static boolean hook(String var0, String var1, WarLandBridge.Query var2) {
       if (!FabricLoader.getInstance().isModLoaded("landmod")) {
          return false;
@@ -123,6 +145,12 @@ final class WarLandBridge {
    }
 
    static void install() {
+      hook("BeforeOwnerChange", "registerBeforeOwnerChange", args -> TerritoryTransferCleanup.before(
+         (MinecraftServer)args[0], (String)args[1], (Integer)args[2], (Integer)args[3],
+         (UUID)args[4], (UUID)args[5], (UUID)args[6]));
+      hook("AfterOwnerChange", "registerAfterOwnerChange", args -> TerritoryTransferCleanup.after(
+         (MinecraftServer)args[0], (String)args[1], (Integer)args[2], (Integer)args[3],
+         (UUID)args[4], (UUID)args[5], (UUID)args[6]));
       hook(
          "WarBreak",
          "registerWarBreak",
@@ -144,6 +172,10 @@ final class WarLandBridge {
       static final Method OWNER = WarLandBridge.method("getClaimOwner", ServerWorld.class, BlockPos.class);
       static final Method COUNT = WarLandBridge.method("ownedChunkCount", MinecraftServer.class, UUID.class);
       static final Method TITLE = WarLandBridge.method("claimAt", MinecraftServer.class, String.class, int.class, int.class);
+      static final Method CONFIRMED_OWNER = WarLandBridge.method("confirmedClaimOwner",
+         MinecraftServer.class, String.class, int.class, int.class);
+      static final Method CONFIRMED_TRANSFER = WarLandBridge.method("confirmedWarTransfer",
+         MinecraftServer.class, String.class, int.class, int.class, UUID.class, UUID.class, UUID.class);
       static final Method CAPTURE = WarLandBridge.method(
          "transferBotClaimOwner", ServerPlayerEntity.class, ServerWorld.class, BlockPos.class, UUID.class, UUID.class
       );

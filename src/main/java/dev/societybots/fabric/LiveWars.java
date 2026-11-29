@@ -6,6 +6,8 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import dev.societybots.core.ConquestJournal;
 import dev.societybots.core.DiplomacyLedger;
 import dev.societybots.core.ResidentAuthority;
+import dev.societybots.core.TerritoryTransferJournal.Change;
+import dev.societybots.core.TerritoryTransferJournal.Parcel;
 import dev.societybots.core.WarLedger;
 import dev.societybots.militia.LightUnitEconomy;
 import dev.societybots.militia.LightUnitEntity;
@@ -29,6 +31,7 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.BiPredicate;
 import java.util.Map.Entry;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -308,7 +311,42 @@ public final class LiveWars {
       }
    }
 
-   public static void scoreCohortCasualty(ServerWorld var0, UUID var1, UUID var2, UUID var3, boolean var4) {
+   /**
+    * Formal roster path retained for registered combatants. A generic UUID
+    * cannot authorize points for a light unit, even if an order listed it.
+    */
+   public static void scoreCohortCasualty(ServerWorld world, UUID attacker, UUID defender, UUID casualty, boolean capture) {
+      if (!capture && world != null && attacker != null && defender != null && casualty != null
+            && LightBuyerAccess.isFormalIdentity(world.getServer(), casualty)) {
+         scoreCohortIncident(world, attacker, defender, casualty, false);
+      }
+   }
+
+   /** Requires evidence from the live onDeath/capture path and a real combat source. */
+   public static void scoreArmedLightCasualty(ServerWorld world, Entity attacker, LightUnitEconomy.ArmedCasualty proof, boolean capture) {
+      if (world == null || proof == null || attacker == null || attacker.getWorld() != world
+            || proof.unit().equals(attacker.getUuid())) {
+         return;
+      }
+      MinecraftServer server = world.getServer();
+      if (server == null || !server.isOnThread()) {
+         return;
+      }
+      UUID actor;
+      if (attacker instanceof ServerPlayerEntity player && actual(player)) {
+         actor = player.getUuid();
+      } else if (!capture && attacker instanceof LightUnitEntity soldier && soldier.isAlive()
+            && world.getEntity(soldier.unitId()) == soldier) {
+         actor = LightUnitEconomy.warOwner(server, soldier.unitId()).orElse(null);
+      } else {
+         actor = null;
+      }
+      if (actor != null && !actor.equals(proof.owner())) {
+         scoreCohortIncident(world, actor, proof.owner(), proof.unit(), capture);
+      }
+   }
+
+   private static void scoreCohortIncident(ServerWorld var0, UUID var1, UUID var2, UUID var3, boolean var4) {
       if (var1 != null && var2 != null && var3 != null) {
          try {
             MinecraftServer var5 = var0.getServer();
@@ -651,75 +689,121 @@ public final class LiveWars {
       }
    }
 
-   private static void advanceProgress(MinecraftServer var0, LiveWars.StateBook var1) throws IOException {
-      HashSet var2 = new HashSet();
+   private static CaptureProgress.Candidate contender(ServerPlayerEntity actor, Site site) {
+      return new CaptureProgress.Candidate(actor.getUuid(), new CaptureProgress.Scope(
+         site.key, site.owner, site.war.declaration.id(), site.war.side, site.holder,
+         site.anchor.asLong(), site.mode.name()));
+   }
 
-      for (ServerPlayerEntity var3 : var0.getPlayerManager().getPlayerList()) {
-         LiveWars.Site var5 = site(var3);
-         if (var5 != null && !var1.claims.blocked(var5.key, now(var0)) && var2.add(var5.key)) {
-            ServerWorld var6 = var3.getServerWorld();
-            LiveWars.Progress var7 = var1.progress.get(var5.key);
-            if (var7 == null || !var7.matches(var3.getUuid(), var5)) {
-               if (var7 != null) {
-                  var7.bar.clearPlayers();
-               }
-
-               var7 = new LiveWars.Progress(var3.getUuid(), var5);
-               var1.progress.put(var5.key, var7);
-            }
-
-            UUID var8 = var5.mode == LiveWars.Mode.LIBERATE_HUMAN ? var5.war.campaign.opponent(var5.war.side) : var5.owner;
-            boolean var9 = WarSkirmishes.defenders(var6, var8, var7.anchor, 32) > 0;
-            var7.held = var9 ? Math.max(0, var7.held - 2) : Math.min(600, var7.held + 5);
-            var7.bar.setName(Text.literal(var9 ? "守军仍在 · 进度回退" : (var5.mode == LiveWars.Mode.LIBERATE_HUMAN ? "解除军事占领" : "军事控制中")));
-            var7.bar.setPercent(var7.held / 600.0F);
-
-            for (ServerPlayerEntity var10 : new ArrayList<>(var7.bar.getPlayers())) {
-               if (var10.getWorld() != var6 || !var7.anchor.isWithinDistance(var10.getPos(), 48.0)) {
-                  var7.bar.removePlayer(var10);
-               }
-            }
-
-            for (ServerPlayerEntity var16 : var6.getPlayers()) {
-               if (LiveHiring.human(var16) && var7.anchor.isWithinDistance(var16.getPos(), 48.0)) {
-                  var7.bar.addPlayer(var16);
-               }
-            }
-
-            if (var7.held >= 600) {
-               UUID var17 = UUID.randomUUID();
-               LiveWars.War var19 = var5.war;
-               long var12 = now(var0);
-               WarLedger.Parcel var14 = new WarLedger.Parcel(var5.key.x(), var5.key.z());
-               if (var5.mode == LiveWars.Mode.OCCUPY_HUMAN) {
-                  if (!ResidentActors.fake(var3) || needsOfflineRoot(var0, var5.owner)) {
-                     var1.wars.occupyHuman(var19.declaration.id(), var17, var19.side, var5.owner, var5.key.dimension(), var14, var12);
-                  }
-               } else if (var5.mode == LiveWars.Mode.LIBERATE_HUMAN) {
-                  var1.wars.liberateHuman(var19.declaration.id(), var19.side, var5.owner, var5.key.dimension(), var14, var12);
-               } else {
-                  ConquestJournal.Capture var15 = new ConquestJournal.Capture(
-                     var17, var19.declaration.id(), var3.getUuid(), var19.side, var5.holder, var5.owner, var5.key, var7.anchor.getY(), var12
-                  );
-                  if (var1.claims.stage(var15, var12)) {
-                     finishCapture(var0, var1, var15);
-                  }
-               }
-
-               resolve(var0, var1, var19.declaration);
-               var7.bar.clearPlayers();
-               var1.progress.remove(var5.key);
-            }
+   private static Map<ConquestJournal.Key, Map<CaptureProgress.Candidate, Site>> contenders(
+      MinecraftServer server, ConquestJournal.Key only
+   ) throws IOException {
+      Map<ConquestJournal.Key, Map<CaptureProgress.Candidate, Site>> results = new HashMap<>();
+      for (ServerPlayerEntity actor : server.getPlayerManager().getPlayerList()) {
+         // Avoid touching unrelated worlds/parcels when rescanning during Land's guarded commit.
+         if (only != null && !key(actor.getServerWorld(), actor.getBlockPos()).equals(only)) continue;
+         Site site = site(actor);
+         if (site != null && (only == null || only.equals(site.key))) {
+            results.computeIfAbsent(site.key, ignored -> new HashMap<>()).put(contender(actor, site), site);
          }
       }
+      return results;
+   }
 
-      var1.progress.entrySet().removeIf(var1x -> {
-         if (var2.contains(var1x.getKey())) {
-            return false;
-         } else {
-            var1x.getValue().bar.clearPlayers();
-            return true;
+   private static boolean guarded(ServerWorld world, Site site) {
+      UUID defending = site.mode == Mode.LIBERATE_HUMAN ? site.war.campaign.opponent(site.war.side) : site.owner;
+      return WarSkirmishes.defenders(world, defending, site.anchor, RADIUS) > 0;
+   }
+
+   private static BiPredicate<UUID, UUID> allied(MinecraftServer server) {
+      return (left, right) -> LiveDiplomacy.alliedForCapture(server, left, right);
+   }
+
+   private static void showProgress(Progress progress, ServerWorld world, Text name) {
+      progress.bar.setName(name);
+      progress.bar.setPercent(progress.held / (float) HOLD);
+      for (ServerPlayerEntity viewer : new ArrayList<>(progress.bar.getPlayers())) {
+         if (viewer.getWorld() != world || !progress.anchor.isWithinDistance(viewer.getPos(), 48.0)) {
+            progress.bar.removePlayer(viewer);
          }
+      }
+      for (ServerPlayerEntity viewer : world.getPlayers()) {
+         if (LiveHiring.human(viewer) && progress.anchor.isWithinDistance(viewer.getPos(), 48.0)) {
+            progress.bar.addPlayer(viewer);
+         }
+      }
+   }
+
+   private static boolean confirmProgress(
+      MinecraftServer server, ServerWorld world, CaptureProgress.Candidate winner
+   ) throws IOException {
+      ConquestJournal.Key key = winner.scope().parcel();
+      Map<CaptureProgress.Candidate, Site> fresh = contenders(server, key).getOrDefault(key, Map.of());
+      Site current = fresh.get(winner);
+      return current != null && CaptureProgress.ready(winner, List.copyOf(fresh.keySet()), allied(server), guarded(world, current));
+   }
+
+   private static void advanceProgress(MinecraftServer server, StateBook state) throws IOException {
+      Set<ConquestJournal.Key> seen = new HashSet<>();
+      long tick = now(server);
+      for (var parcel : contenders(server, null).entrySet()) {
+         ConquestJournal.Key key = parcel.getKey();
+         if (state.claims.blocked(key, tick)) continue;
+
+         List<CaptureProgress.Candidate> candidates = List.copyOf(parcel.getValue().keySet());
+         Progress previous = state.progress.get(key);
+         CaptureProgress.Candidate winner = CaptureProgress.select(candidates,
+            previous == null ? null : previous.scope, previous == null ? null : previous.actor);
+         Site selected = parcel.getValue().get(winner);
+         ServerPlayerEntity actor = server.getPlayerManager().getPlayer(winner.actor());
+         if (!actual(actor)) continue;
+         ServerWorld world = actor.getServerWorld();
+         seen.add(key);
+
+         boolean contested = CaptureProgress.contested(candidates, allied(server));
+         // Freeze an existing meter during a contest, even if its earlier actor left. Once
+         // the contest clears, only the exact incumbent scope can resume that meter.
+         Progress progress = previous;
+         if (previous == null || (!contested && !previous.scope.equals(winner.scope()))) {
+            if (previous != null) previous.bar.clearPlayers();
+            progress = new Progress(winner, selected);
+            state.progress.put(key, progress);
+         }
+
+         if (contested) {
+            showProgress(progress, world, Text.literal("争夺中"));
+            continue;
+         }
+
+         progress.actor = winner.actor();
+         boolean defenders = guarded(world, selected);
+         progress.held = CaptureProgress.advance(progress.held, progress.scope, winner.scope(), false, defenders, STEP, HOLD);
+         showProgress(progress, world, Text.literal(defenders ? "守军仍在 · 进度回退"
+            : selected.mode == Mode.LIBERATE_HUMAN ? "解除军事占领" : "军事控制中"));
+         if (progress.held < HOLD || !confirmProgress(server, world, winner)) continue;
+
+         UUID operation = UUID.randomUUID();
+         War war = selected.war;
+         WarLedger.Parcel land = new WarLedger.Parcel(key.x(), key.z());
+         if (selected.mode == Mode.OCCUPY_HUMAN) {
+            if (!ResidentActors.fake(actor) || needsOfflineRoot(server, selected.owner)) {
+               state.wars.occupyHuman(war.declaration.id(), operation, war.side, selected.owner, key.dimension(), land, tick);
+            }
+         } else if (selected.mode == Mode.LIBERATE_HUMAN) {
+            state.wars.liberateHuman(war.declaration.id(), war.side, selected.owner, key.dimension(), land, tick);
+         } else {
+            ConquestJournal.Capture capture = new ConquestJournal.Capture(
+               operation, war.declaration.id(), actor.getUuid(), war.side, selected.holder, selected.owner, key, selected.anchor.getY(), tick);
+            if (state.claims.stage(capture, tick)) finishCapture(server, state, capture);
+         }
+         resolve(server, state, war.declaration);
+         progress.bar.clearPlayers();
+         state.progress.remove(key);
+      }
+      state.progress.entrySet().removeIf(entry -> {
+         if (seen.contains(entry.getKey())) return false;
+         entry.getValue().bar.clearPlayers();
+         return true;
       });
    }
 
@@ -757,7 +841,8 @@ public final class LiveWars {
                   && var10.war.declaration.id().equals(var8.war())
                   && var10.war.side.equals(var8.scoring())
                   && var10.holder.equals(var8.holder())
-                  && WarSkirmishes.defenders(var1, var3, var10.anchor, 32) == 0;
+                  && var10.anchor.getY() == var8.y()
+                  && confirmProgress(var5, var1, contender(var9, var10));
             } else {
                return false;
             }
@@ -767,6 +852,15 @@ public final class LiveWars {
       }
    }
 
+   static void invalidateProgress(MinecraftServer server, Parcel parcel) throws IOException {
+      var progress = book(server).progress.remove(new ConquestJournal.Key(parcel.dimension(), parcel.chunkX(), parcel.chunkZ()));
+      if (progress != null) progress.bar.clearPlayers();
+   }
+
+   private static Change ownerChange(ConquestJournal.Key key, UUID prior, UUID winner, UUID operation) {
+      return new Change(new Parcel(key.dimension(), key.x(), key.z()), prior, winner, operation);
+   }
+
    private static void finishCapture(MinecraftServer var0, LiveWars.StateBook var1, ConquestJournal.Capture var2) throws IOException {
       ServerPlayerEntity var3 = var0.getPlayerManager().getPlayer(var2.holder());
       if (var3 != null) {
@@ -774,9 +868,10 @@ public final class LiveWars {
          if (dimension(var4).equals(var2.key().dimension())) {
             BlockPos var5 = new BlockPos(var2.key().x() * 16 + 8, var2.y(), var2.key().z() * 16 + 8);
             if (WorkWalk.loaded(var4, var5)) {
+               Change ownerChange = ownerChange(var2.key(), var2.old(), var2.holder(), var2.event());
                String var6 = WarLandBridge.capture(var3, var4, var5, var2.old(), var2.event());
                if ("applied".equals(var6)) {
-                  if (!var2.holder().equals(WarLandBridge.owner(var4, var5))) {
+                  if (!TerritoryTransferCleanup.complete(var0, ownerChange)) {
                      return;
                   }
 
@@ -792,6 +887,7 @@ public final class LiveWars {
                   LightUnitEconomy.releaseAfterConquest(var4, var5, var2.old());
                   var1.claims.finish(var2.event(), now(var0) + 6000L);
                } else if (var6 != null && var6.startsWith("rejected:")) {
+                  TerritoryTransferCleanup.abortRejected(var0, ownerChange);
                   var1.claims.finish(var2.event(), 0L);
                }
             }
@@ -838,6 +934,7 @@ public final class LiveWars {
                   }
                }
 
+               TerritoryTransferCleanup.retry(var0);
                var2.wars.expireIdle(var10, idleTicks());
                finalizePeace(var0, var2);
                offerDecisions(var0, var2);
@@ -929,8 +1026,12 @@ public final class LiveWars {
                      boolean var10;
                      try {
                         TREATY_CAPTURE.set(new LiveWars.TreatyCapture(var0, var1, var8, key(var4, var7)));
-                        var10 = "applied".equals(WarLandBridge.capture(var3, var4, var7, var2.from(), var8))
-                           && var2.to().equals(WarLandBridge.owner(var4, var7));
+                        Change ownerChange = ownerChange(key(var4, var7), var2.from(), var2.to(), var8);
+                        String result = WarLandBridge.capture(var3, var4, var7, var2.from(), var8);
+                        if (result != null && result.startsWith("rejected:")) {
+                           TerritoryTransferCleanup.abortRejected(var0, ownerChange);
+                        }
+                        var10 = "applied".equals(result) && TerritoryTransferCleanup.complete(var0, ownerChange);
                      } finally {
                         TREATY_CAPTURE.remove();
                      }
@@ -1390,31 +1491,16 @@ public final class LiveWars {
    }
 
    private static final class Progress {
-      final UUID war;
-      final UUID owner;
-      final UUID holder;
-      final UUID actor;
+      final CaptureProgress.Scope scope;
       final BlockPos anchor;
-      final LiveWars.Mode mode;
       final ServerBossBar bar = new ServerBossBar(Text.literal("战时控制"), Color.RED, Style.PROGRESS);
+      UUID actor;
       int held;
 
-      Progress(UUID var1, LiveWars.Site var2) {
-         this.actor = var1;
-         this.war = var2.war.declaration.id();
-         this.owner = var2.owner;
-         this.holder = var2.holder;
-         this.mode = var2.mode;
-         this.anchor = var2.anchor.toImmutable();
-      }
-
-      boolean matches(UUID var1, LiveWars.Site var2) {
-         return this.actor.equals(var1)
-            && this.war.equals(var2.war.declaration.id())
-            && this.owner.equals(var2.owner)
-            && this.holder.equals(var2.holder)
-            && this.mode == var2.mode
-            && this.anchor.equals(var2.anchor);
+      Progress(CaptureProgress.Candidate candidate, Site site) {
+         this.scope = candidate.scope();
+         this.actor = candidate.actor();
+         this.anchor = site.anchor.toImmutable();
       }
    }
 

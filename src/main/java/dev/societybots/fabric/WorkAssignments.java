@@ -21,6 +21,7 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 
@@ -134,6 +135,18 @@ final class WorkAssignments {
         var stopped=workers.values().stream().filter(w->w.group().owner()==owner && w.group().code().equals(code)).toList();
         stopped.forEach(w->{w.record("发起人取消了工单。"); w.stop();});
         return !stopped.isEmpty();
+    }
+
+    static void invalidateTerritory(ServerWorld world, UUID formerOwner, ChunkPos parcel) {
+        var workers=LIVE.get(world.getServer());
+        if(workers==null) return;
+        workers.values().removeIf(worker -> {
+            var group=worker.group();
+            if (group.world()!=world || !formerOwner.equals(group.owner().getUuid())
+                    || !WorkSites.touches(group.area(),parcel) && !WorkSites.touches(group.depot(),parcel)) return false;
+            worker.stop(); // Also invalidates in-flight model callbacks.
+            return true;
+        });
     }
 
     private static boolean tick(Worker w) {

@@ -171,6 +171,17 @@ public final class LiveDiplomacy {
       }
    }
 
+   static boolean alliedForCapture(MinecraftServer server, UUID left, UUID right) {
+      if (!server.isOnThread()) return false;
+      try {
+         WorldDiplomacy data = world(server);
+         Snapshot roles = snapshot(server, data);
+         return data.ledger.relationship(left, right, roles::role) == DiplomacyLedger.Relation.ALLIED;
+      } catch (RuntimeException | IOException ignored) {
+         return false;
+      }
+   }
+
    static List<DiplomacyLedger.Declaration> warDeclarations(MinecraftServer var0) throws IOException {
       return world(var0).ledger.activeDeclarations();
    }

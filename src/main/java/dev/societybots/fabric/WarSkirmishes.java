@@ -665,7 +665,11 @@ public final class WarSkirmishes {
             var1.battle.casualty(var2.actor.getUuid(), var1.activity);
          }
 
-         LiveWars.scoreCohortCasualty(var0.world, var0.owner, var1.owner, var2.actor.getUuid(), false);
+         // Light units have already been evaluated at onDeath using their
+         // pre-death equipment. Roster combatants retain their prior route.
+         if (var2.actor instanceof ServerPlayerEntity) {
+            LiveWars.scoreCohortCasualty(var0.world, var0.owner, var1.owner, var2.actor.getUuid(), false);
+         }
       }
    }
 

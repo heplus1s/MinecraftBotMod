@@ -3,5 +3,21 @@
   "minVersion": "0.8",
   "package": "dev.societybots.mixin",
   "compatibilityLevel": "JAVA_17",
-  "mixins": ["LightWorkerEntityLoad", "LightWorkerDimensionCopy", "BotCombatAttack", "BotCombatFarmland", "BotCombatInteraction", "BotCombatProjectile", "WarContact", "BotCombatFirework", "BotCombatExplosion", "BotCombatPotion"]
+  "mixins": [
+    "LightWorkerEntityLoad",
+    "LightWorkerDimensionCopy",
+    "BotCombatAttack",
+    "BotCombatFarmland",
+    "BotCombatInteraction",
+    "BotCombatProjectile",
+    "WarContact",
+    "BotCombatFirework",
+    "BotCombatExplosion",
+    "BotCombatPotion",
+    "LightWorkerVanillaVillager",
+    "LightWorkerVanillaConversion",
+    "BotCombatEffects",
+    "BotCombatInstantEffects",
+    "BotCombatArrowContact"
+  ]
 }

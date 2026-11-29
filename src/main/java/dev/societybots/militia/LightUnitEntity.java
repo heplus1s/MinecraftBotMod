@@ -1,7 +1,9 @@
 package dev.societybots.militia;
 
 import dev.societybots.fabric.BlueprintProjects;
+import dev.societybots.fabric.TerritoryTransferCleanup;
 import dev.societybots.fabric.CombatArms;
+import dev.societybots.fabric.LiveWars;
 import dev.societybots.fabric.CombatBoundary;
 import dev.societybots.fabric.LandAuthority;
 import dev.societybots.fabric.LightBuyerAccess;
@@ -53,6 +55,9 @@ public final class LightUnitEntity extends VillagerEntity {
    private int appearance;
    private UUID boundContract;
    private UUID blueprintCargo;
+   // Old saved assignments default to epoch 0. The owning area is checked even if the unit was unloaded at transfer.
+   private long territoryBindingEpoch;
+   private long foodBindingEpoch;
    private UUID haulOrderer;
    private int blueprintBlocked;
    private BlockPos blueprintGoal;
@@ -510,6 +515,7 @@ public final class LightUnitEntity extends VillagerEntity {
             }
 
             this.refreshContract(var7);
+            this.invalidateStaleWork(var5, var7.owner());
             this.repaint();
             if (!var7.listed() && var7.sale() == null && var7.campaign().departingTo() == null) {
                if (this.hunger < 12) {
@@ -1035,10 +1041,37 @@ public final class LightUnitEntity extends VillagerEntity {
       }
    }
 
+   private void invalidateStaleWork(ServerWorld world, UUID owner) {
+      boolean staleBlueprint = this.blueprintCargo != null && !BlueprintProjects.exists(world, this.blueprintCargo);
+      if (staleBlueprint) {
+         this.blueprintGoal = null;
+         this.blueprintCargo = null;
+         // Keep physical items in held equipment. This cargo has no valid recipient; never auto-deliver it.
+         this.pause(WorkerWork.State.BLOCKED);
+      }
+      if (owner == null) return;
+      boolean lostSource = this.source != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.source, this.territoryBindingEpoch);
+      boolean lostDestination = this.target != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.target, this.territoryBindingEpoch);
+      boolean lostCamp = this.camp != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.camp, this.territoryBindingEpoch);
+      if (lostSource || lostDestination || lostCamp) {
+         this.source = null;
+         this.target = null;
+         this.camp = null;
+         this.kind = WorkerWork.Kind.IDLE;
+         this.haulOrderer = null;
+         this.fetchSeed = false;
+         this.pause(WorkerWork.State.NO_ACCESS);
+      }
+      if (this.food != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.food, this.foodBindingEpoch)) this.food = null;
+   }
+
    private void step(ServerWorld var1, UUID var2) {
-      Predicate<BlockPos> var3 = var2x -> WorkerLand.permits(var1, this.unitId(), var2x);
+      Predicate<BlockPos> var3 = point -> WorkerLand.permits(var1, this.unitId(), point)
+            && (var2 == null || !TerritoryTransferCleanup.fenced(var1, var2, point));
       UUID var4 = this.kind == WorkerWork.Kind.HAUL && var2 != null && var2.equals(this.haulOrderer) ? this.haulOrderer : null;
-      Predicate<BlockPos> var5 = var4 == null ? var3 : var3x -> this.haulPermit(var1, var4, var3x);
+      Predicate<BlockPos> var5 = point -> (var2 == null
+               || !TerritoryTransferCleanup.invalidatedBinding(var1, var2, point, this.territoryBindingEpoch))
+               && (var4 == null ? var3.test(point) : this.haulPermit(var1, var4, point));
       this.resting = WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting);
       if (this.resting) {
          this.state = WorkerWork.State.HURT;
@@ -1322,6 +1355,8 @@ public final class LightUnitEntity extends VillagerEntity {
             Predicate<BlockPos> var8 = var7 == null ? var2x -> WorkerLand.permits(var1, this.unitId(), var2x) : var3x -> this.haulPermit(var1, var7, var3x);
             if (var8.test(var3)
                && var8.test(var4)
+               && !TerritoryTransferCleanup.fenced(var1, var6.owner(), var3)
+               && !TerritoryTransferCleanup.fenced(var1, var6.owner(), var4)
                && !var3.equals(var4)
                && var3.isWithinDistance(this.getPos(), 20.0)
                && var4.isWithinDistance(this.getPos(), 20.0)
@@ -1352,6 +1387,7 @@ public final class LightUnitEntity extends VillagerEntity {
                if (this.camp.isWithinDistance(var3, 20.0) && this.camp.isWithinDistance(var4, 20.0)) {
                   this.source = var3.toImmutable();
                   this.target = var4.toImmutable();
+                  this.territoryBindingEpoch = TerritoryTransferCleanup.bindingEpoch(var1);
                   this.kind = var2;
                   this.haulOrderer = var7;
                   this.cell = 0;
@@ -1382,8 +1418,10 @@ public final class LightUnitEntity extends VillagerEntity {
          && !var3.listed()
          && var2 != null
          && var2.isWithinDistance(this.getPos(), 20.0)
+         && !TerritoryTransferCleanup.fenced(var1, var3.owner(), var2)
          && LightWork.containerAvailable(var1, var2, var2x -> WorkerLand.permits(var1, this.unitId(), var2x))) {
          this.food = var2.toImmutable();
+         this.foodBindingEpoch = TerritoryTransferCleanup.bindingEpoch(var1);
          return true;
       } else {
          return false;
@@ -1399,7 +1437,14 @@ public final class LightUnitEntity extends VillagerEntity {
             this.deathSettled = true;
             LightUnitArcade.cancel(this);
             if (!LightUnitEconomy.isDead(var2.getServer(), this.unitId())) {
-               LightUnitEconomy.queueDeath(var2, this);
+               Entity attacker = damageSource.getAttacker();
+               var proof = attacker == null ? null : LightUnitEconomy.armedCasualty(
+                  this, LightUnitEconomy.unit(var2.getServer(), this.unitId())
+               );
+               // Queueing death may synchronously clear the live ledger row and equipment.
+               if (LightUnitEconomy.queueDeath(var2, this) && proof != null) {
+                  LiveWars.scoreArmedLightCasualty(var2, attacker, proof, false);
+               }
             }
          }
       }
@@ -1497,6 +1542,8 @@ public final class LightUnitEntity extends VillagerEntity {
       var2.putInt("Effort", this.effort);
       var2.putInt("Cell", this.cell);
       savePos(var2, "Camp", this.camp);
+      var2.putLong("TerritoryBindingEpoch", this.territoryBindingEpoch);
+      var2.putLong("FoodBindingEpoch", this.foodBindingEpoch);
       savePos(var2, "Source", this.source);
       savePos(var2, "Destination", this.target);
       savePos(var2, "RationBox", this.food);
@@ -1532,6 +1579,8 @@ public final class LightUnitEntity extends VillagerEntity {
       this.effort = Math.max(0, Math.min(7, nbt.getInt("Effort")));
       this.cell = Math.floorMod(nbt.getInt("Cell"), 9);
       this.camp = readPos(nbt, "Camp");
+      this.territoryBindingEpoch = Math.max(0L, nbt.getLong("TerritoryBindingEpoch"));
+      this.foodBindingEpoch = Math.max(0L, nbt.getLong("FoodBindingEpoch"));
       this.source = readPos(nbt, "Source");
       this.target = readPos(nbt, "Destination");
       this.food = readPos(nbt, "RationBox");

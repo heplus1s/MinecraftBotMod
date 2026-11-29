@@ -1,5 +1,6 @@
 package dev.societybots.militia;
 
+import dev.societybots.fabric.CombatArms;
 import dev.societybots.fabric.HouseholdBank;
 import dev.societybots.fabric.LightBuyerAccess;
 import dev.societybots.fabric.LiveWars;
@@ -326,6 +327,41 @@ public final class LightUnitEconomy {
          : Optional.empty();
    }
 
+   /**
+    * Immutable equipment and ownership evidence taken before the live casualty
+    * is captured, removed, or stripped of equipment by death/loot handling.
+    */
+   public static final class ArmedCasualty {
+      private final UUID unit;
+      private final UUID owner;
+
+      private ArmedCasualty(UUID unit, UUID owner) {
+         this.unit = unit;
+         this.owner = owner;
+      }
+
+      public UUID unit() {
+         return this.unit;
+      }
+
+      public UUID owner() {
+         return this.owner;
+      }
+   }
+
+   static ArmedCasualty armedCasualty(LightUnitLedger.Unit entry, UUID actualUnit, boolean armedBeforeEvent) {
+      if (!armedBeforeEvent || entry == null || !entry.id().equals(actualUnit)
+            || entry.kind() != LightUnitLedger.Kind.SOLDIER
+            || entry.campaign().status() != LightUnitRecord.Status.OWNED || entry.owner() == null) {
+         return null;
+      }
+      return new ArmedCasualty(entry.id(), entry.owner());
+   }
+
+   static ArmedCasualty armedCasualty(LightUnitEntity entity, LightUnitLedger.Unit entry) {
+      return armedCasualty(entry, entity.unitId(), CombatArms.weapon(entity.getMainHandStack()));
+   }
+
    static boolean captureMilitary(ServerWorld var0, LightUnitEntity var1, ServerPlayerEntity var2) {
       MinecraftServer var3 = var0.getServer();
 
@@ -341,6 +377,7 @@ public final class LightUnitEconomy {
             && var5.campaign().departingTo() == null
             && var5.campaign().status() == LightUnitRecord.Status.OWNED
             && LiveWars.mayCaptureGuard(var0, var2, var5.owner(), var1.getBlockPos())) {
+            ArmedCasualty proof = armedCasualty(var1, var5);
             LightUnitLedger.Unit var6 = var5.status(
                var5.campaign().change(LightUnitRecord.Status.CAPTURED, var2.getUuid(), var3.getOverworld().getTime() + 1200L), null
             );
@@ -348,7 +385,7 @@ public final class LightUnitEconomy {
                return false;
             } else {
                var1.refreshContract(var6);
-               LiveWars.scoreCohortCasualty(var0, var2.getUuid(), var5.owner(), var5.id(), true);
+               LiveWars.scoreArmedLightCasualty(var0, var2, proof, true);
                return true;
             }
          } else {
