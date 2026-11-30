@@ -65,6 +65,7 @@ import java.util.regex.Pattern;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.minecraft.command.argument.BlockPosArgumentType;
 import net.minecraft.network.message.MessageType;
 import net.minecraft.network.message.SignedMessage;
 import net.minecraft.server.MinecraftServer;
@@ -115,6 +116,7 @@ public final class SocietyBotsMod implements ModInitializer {
       LiveDismissal.install();
       ConstructionWork.install();
       VillageSettlements.install();
+      IndependentAutonomy.install();
       MilitaryWork.install();
       ResidentBreaks.install();
       StaffNetwork.install();
@@ -241,10 +243,15 @@ public final class SocietyBotsMod implements ModInitializer {
                   .then(
                      CommandManager.literal("create")
                         .requires(ResidentActors::canConfigure)
-                        .executes(var0x -> BotLifecycle.create(var0x.getSource(), null))
+                        .executes(ctx -> BotLifecycle.create(ctx.getSource(), null))
+                        .then(CommandManager.literal("at").then(CommandManager.argument("position", BlockPosArgumentType.blockPos())
+                           .executes(ctx -> BotLifecycle.createAt(ctx.getSource(), null, BlockPosArgumentType.getBlockPos(ctx, "position")))))
                         .then(
                            CommandManager.argument("name", StringArgumentType.word())
-                              .executes(var0x -> BotLifecycle.create(var0x.getSource(), StringArgumentType.getString(var0x, "name")))
+                              .executes(ctx -> BotLifecycle.create(ctx.getSource(), StringArgumentType.getString(ctx, "name")))
+                              .then(CommandManager.literal("at").then(CommandManager.argument("position", BlockPosArgumentType.blockPos())
+                                 .executes(ctx -> BotLifecycle.createAt(ctx.getSource(), StringArgumentType.getString(ctx, "name"),
+                                    BlockPosArgumentType.getBlockPos(ctx, "position")))))
                         )
                   )
                   .then(

@@ -12,6 +12,7 @@ import dev.societybots.core.SpawnPreset;
 import dev.societybots.core.StaffCurrencies;
 import dev.societybots.core.StaffTables;
 import dev.societybots.core.WagePricing;
+import dev.societybots.militia.LightAdminSpawn;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
@@ -47,6 +48,7 @@ final class StaffNetwork {
    static final Identifier JOB_VIEW = new Identifier("societybots", "profession_view_v1");
    static final Identifier JOB_ACTION = new Identifier("societybots", "profession_action_v1");
    static final Identifier MANAGE = new Identifier("societybots", "staff_manage_v1");
+   static final Identifier MANAGE_SPAWN_LIGHT = new Identifier("societybots", "staff_manage_spawn_light_v1");
    static final Identifier OPEN_ACCOUNT = new Identifier("societybots", "staff_open_family");
    static final Identifier FUND_ACCOUNT = new Identifier("societybots", "staff_fund_family");
    static final Identifier APPOINT = new Identifier("societybots", "staff_appoint_v3");
@@ -227,8 +229,31 @@ final class StaffNetwork {
 
    static void install() {
       installJobs();
+      StaffDetailsNetwork.install();
       installDiplomacy();
       installTitles();
+      ServerPlayNetworking.registerGlobalReceiver(MANAGE_SPAWN_LIGHT, (server, player, handler, packet, responder) -> {
+         try {
+            if (packet.readableBytes() < 19 || packet.readableBytes() > 67) return;
+            UUID token = packet.readUuid();
+            int kind = packet.readUnsignedByte(), count = packet.readUnsignedByte();
+            String owner = packet.readString(16);
+            if (packet.isReadable() || kind > 2 || count < 1 || count > LightAdminSpawn.MAX_BATCH
+                || !owner.isEmpty() && !Roster.validName(owner)) return;
+            server.execute(() -> {
+               if (!human(player) || !ResidentActors.canConfigure(player.getCommandSource())) return;
+               if (!consume(player, token)) {
+                  player.sendMessage(Text.literal("管理操作已失效，请重新打开界面。"), false);
+                  send(player);
+                  return;
+               }
+               LightAdminSpawn.request(player.getCommandSource(), kind, count, owner, null);
+               send(player);
+            });
+         } catch (RuntimeException malformed) {
+            // Malformed packets do not mutate world state.
+         }
+      });
       ServerPlayNetworking.registerGlobalReceiver(MANAGE, (var0, var1, var2, var3, var4) -> {
          try {
             if (var3.readableBytes() < 18 || var3.readableBytes() > 36) {

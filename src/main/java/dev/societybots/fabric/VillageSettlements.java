@@ -1315,7 +1315,7 @@ public final class VillageSettlements extends PersistentState {
             var16.markDirty();
          } else {
             Map var7 = WALKS.computeIfAbsent(var0, var0x -> new HashMap<>());
-            if (!var7.containsKey(var1.getUuid())) {
+            if (!var7.containsKey(var1.getUuid()) && IndependentAutonomy.buildingPathPermitted(var1)) {
                for (BlockPos var10 : StreamSupport.stream(net.minecraft.util.math.Direction.Type.HORIZONTAL.spliterator(), false)
                   .map(var2::offset)
                   .filter(var2x -> available(var0, var2x) && var3.test(var2x))
@@ -1323,6 +1323,7 @@ public final class VillageSettlements extends PersistentState {
                   .toList()) {
                   Optional var12 = WorkWalk.toPoint(var1, var10);
                   if (var12.isPresent()) {
+                     IndependentAutonomy.building(var1);
                      var7.put(var1.getUuid(), (WorkWalk)var12.get());
                      break;
                   }
@@ -1764,6 +1765,16 @@ public final class VillageSettlements extends PersistentState {
       return var1;
    }
 
+   static BlockPos settledHome(ServerWorld world, UUID owner) {
+      Home home = get(world).homes.get(owner);
+      return home != null && owner.equals(home.permit()) && home.next() == home.queue().size()
+         && available(world, home.origin()) && LandAuthority.ownsTitle(world, owner, home.origin()) ? home.origin() : null;
+   }
+
+   static boolean autonomousWalking(ServerWorld world, UUID owner) {
+      return WALKS.getOrDefault(world, Map.of()).containsKey(owner);
+   }
+
    private static boolean buildFormalHome(ServerWorld var0, ServerPlayerEntity var1, boolean var2) {
       MinecraftServer var3 = var0.getServer();
       UUID var4 = var1.getUuid();
@@ -1840,6 +1851,7 @@ public final class VillageSettlements extends PersistentState {
             ItemStack var9 = var10.getStack(var8);
             if (var9.isOf(var4.material) && var9.getCount() >= var4.count && !var9.hasNbt()) {
                if (placePrivateHome(var0, var5, var2, var3, var4.target, var9)) {
+                  IndependentAutonomy.building(var1);
                   var10.markDirty();
                   var1.swingHand(Hand.MAIN_HAND, true);
                }
@@ -1855,6 +1867,7 @@ public final class VillageSettlements extends PersistentState {
    }
 
    private static boolean moveNearHomeCell(ServerWorld var0, ServerPlayerEntity var1, BlockPos var2) {
+      if (!IndependentAutonomy.buildingPathPermitted(var1)) return false;
       WorkWalk var3 = Optional.ofNullable(WALKS.get(var0)).map(var1x -> var1x.get(var1.getUuid())).orElse(null);
       if (var3 != null) {
          return true;
@@ -1887,6 +1900,7 @@ public final class VillageSettlements extends PersistentState {
          for (BlockPos var9 : var4) {
             WorkWalk var11 = WorkWalk.toPoint(var1, var9).orElse(null);
             if (var11 != null) {
+               IndependentAutonomy.building(var1);
                WALKS.computeIfAbsent(var0, var0x -> new HashMap<>()).put(var1.getUuid(), var11);
                return true;
             }
@@ -2035,6 +2049,10 @@ public final class VillageSettlements extends PersistentState {
       return var2;
    }
 
+   static int newWorkerReserveMonths() {
+      return settings == null ? 0 : settings.reserveMonths();
+   }
+
    static BigDecimal titleReserve(MinecraftServer var0, UUID var1) {
       if (var0 != null && var1 != null && settings != null && var0.isOnThread()) {
          try {
@@ -2141,8 +2159,12 @@ public final class VillageSettlements extends PersistentState {
    }
 
    private static void send(ServerWorld var0, ServerPlayerEntity var1, BlockPos var2) {
-      if (available(var0, var2) && !var1.getBlockPos().isWithinDistance(var2, 2.0)) {
-         WALKS.computeIfAbsent(var0, var0x -> new HashMap<>()).computeIfAbsent(var1.getUuid(), var2x -> WorkWalk.toPoint(var1, var2).orElse(null));
+      if (available(var0, var2) && !var1.getBlockPos().isWithinDistance(var2, 2.0) && IndependentAutonomy.buildingPathPermitted(var1)) {
+         WALKS.computeIfAbsent(var0, var0x -> new HashMap<>()).computeIfAbsent(var1.getUuid(), ignored -> {
+            WorkWalk next = WorkWalk.toPoint(var1, var2).orElse(null);
+            if (next != null) IndependentAutonomy.building(var1);
+            return next;
+         });
       }
    }
 
@@ -2158,13 +2180,14 @@ public final class VillageSettlements extends PersistentState {
                   if (var3 != null
                      && var3.getServerWorld() == var0
                      && !BlueprintProjects.explicitBusy(var2, (UUID)var2x.getKey())
-                     && !ResidentSurvival.busy(var2, (UUID)var2x.getKey())
-                     && var4.tick() == WorkWalk.Result.MOVING) {
-                     return false;
-                  } else {
-                     var4.stop();
-                     return true;
+                     && !ProfessionActions.busy(var2, (UUID)var2x.getKey())
+                     && !ResidentSurvival.busy(var2, (UUID)var2x.getKey())) {
+                     WorkWalk.Result result = var4.tick();
+                     if (result == WorkWalk.Result.MOVING) return false;
+                     if (result == WorkWalk.Result.BLOCKED) IndependentAutonomy.buildingPathFailed(var3);
                   }
+                  var4.stop();
+                  return true;
                }
             );
       }

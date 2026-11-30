@@ -35,6 +35,25 @@ public final class WorldCounters {
         return nearby.stream().sorted(Comparator.comparingDouble(actor::squaredDistanceTo))
                 .anyMatch(e->observe(actor,e.getUuid(),probe)!=null);
     }
+    /** Finds a legal same-height public approach to a registered shop without loading anything. */
+    static Optional<WorkWalk> nearbyShopStand(ServerPlayerEntity bot, java.util.function.Predicate<BlockPos> gate) {
+        if (!eligible(bot) || !FabricLoader.getInstance().isModLoaded("shopmod")) return Optional.empty();
+        var world = bot.getServerWorld();
+        var shops = world.getEntitiesByClass(InteractionEntity.class, bot.getBoundingBox().expand(14, 3, 14),
+                marker -> marker.isAlive() && marker.getCommandTags().contains(markerTag("shopmod")));
+        if (shops.size() > 32) return Optional.empty();
+        for (var marker : shops.stream().sorted(Comparator.comparingDouble(bot::squaredDistanceTo)).limit(4).toList()) {
+            if (!WorkWalk.loaded(world, marker.getBlockPos()) || !registered(bot.getServer(), marker, CounterVisit.Service.SHOP)) continue;
+            for (var direction : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+                BlockPos stand = new BlockPos(marker.getBlockX() + direction.getOffsetX() * 2, bot.getBlockY(),
+                        marker.getBlockZ() + direction.getOffsetZ() * 2);
+                if (!gate.test(stand) || stand.getSquaredDistance(marker.getBlockPos()) > REACH * REACH) continue;
+                var route = WorkWalk.toPoint(bot, stand);
+                if (route.isPresent()) return Optional.of(route.orElseThrow().restrict(gate));
+            }
+        }
+        return Optional.empty();
+    }
     /** For leisure routing: select an actual registered table, not arbitrary entity tags. No play/payment. */
     record ArcadeStop(UUID marker,BlockPos stand) {}
     static Optional<ArcadeStop> nearbyArcadeStand(ServerPlayerEntity bot) {

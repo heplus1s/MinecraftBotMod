@@ -126,8 +126,7 @@ final class DiplomacyScreen extends Screen {
 
    private void button(String var1, int var2, int var3, int var4, boolean var5, Runnable var6) {
       if (var4 >= 12) {
-         ButtonWidget var7 = ButtonWidget.builder(Text.literal(var1), var1x -> var6.run()).dimensions(var2, var3, var4, 18).build();
-         var7.active = var5;
+         ButtonWidget var7 = BotScreenUi.button(this.textRenderer, var1, "", var2, var3, var4, 18, var5, var6);
          this.addDrawableChild(var7);
       }
    }
@@ -136,17 +135,15 @@ final class DiplomacyScreen extends Screen {
    protected void init() {
       int var1 = this.left();
       int var2 = this.wide();
-      this.button("外交主体", var1, 42, 65, this.inbox && !this.waiting, () -> this.tab(false));
-      this.button("待处理" + (this.view == null ? "" : " " + this.view.proposals().size()), var1 + 68, 42, 74, !this.inbox && !this.waiting, () -> this.tab(true));
-      if (TitleScreen.available()) {
-         this.button("爵位", var1 + 145, 42, 44, !this.waiting, () -> TitleScreen.open(this, this.titles));
-      }
-
-      this.button("刷新", var1 + var2 - 108, 42, 50, !this.waiting, () -> {
+      int cell = var2 / 5;
+      this.button("外交主体", var1, 42, cell - 3, this.inbox && !this.waiting, () -> this.tab(false));
+      this.button("待处理" + (this.view == null ? "" : " " + this.view.proposals().size()), var1 + cell, 42, cell - 3, !this.inbox && !this.waiting, () -> this.tab(true));
+      if (TitleScreen.available()) this.button("爵位", var1 + 2 * cell, 42, cell - 3, !this.waiting, () -> TitleScreen.open(this, this.titles));
+      this.button("刷新", var1 + 3 * cell, 42, cell - 3, !this.waiting, () -> {
          this.send(0, EMPTY);
          TitleScreen.request();
       });
-      this.button("返回", var1 + var2 - 55, 42, 54, true, this::close);
+      this.button("返回", var1 + 4 * cell, 42, cell - 3, true, this::close);
       if (this.view != null) {
          int var4 = this.inbox ? this.view.proposals().size() : this.view.targets().size();
          this.page = Math.min(this.page, Math.max(0, (var4 - 1) / this.rows()));
@@ -164,7 +161,7 @@ final class DiplomacyScreen extends Screen {
                TitleScreen.Subject var10 = this.titles == null ? null : this.titles.subjects().get(var16.id());
                String var11 = var10 == null ? "" : TitleScreen.badge(var10.title());
                String var12 = var10 != null && !var10.primeMinister().isEmpty() ? "  ·  首相：" + var10.primeMinister() : "";
-               String var13 = this.textRenderer.trimToWidth(var11 + var16.name() + "  ·  " + var16.relation() + var12, var2 - 20);
+               String var13 = var11 + var16.name() + "  ·  " + var16.relation() + var12;
                this.button(var13, var1, var8, var2, !this.waiting && !var16.id().equals(this.selected), () -> {
                   this.selected = var16.id();
                   this.clearAndInit();
@@ -216,14 +213,15 @@ final class DiplomacyScreen extends Screen {
    @Override
    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
       this.renderBackground(context);
+      BotScreenUi.panel(context, this.left() - 4, 4, this.left() + this.wide() + 4, this.height - 5);
       context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 9, 16777215);
       if (this.view != null) {
          String var5 = this.titles == null ? "" : TitleScreen.badge(this.titles.selfTitle());
          String var6 = this.titles != null && !this.titles.primeMinister().isEmpty() ? "  ·  首相：" + this.titles.primeMinister() : "";
-         context.drawTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(var5 + this.view.summary() + var6, this.wide()), this.left(), 22, 16769199);
+         context.drawTextWithShadow(this.textRenderer, BotScreenUi.clipped(this.textRenderer, UiMetrics.readable(var5 + this.view.summary() + var6), this.wide()), this.left(), 22, 16769199);
          if (!this.view.notice().isEmpty()) {
             context.drawTextWithShadow(
-               this.textRenderer, this.textRenderer.trimToWidth(this.view.notice(), this.wide()), this.left(), this.height - 14, 15785671
+               this.textRenderer, BotScreenUi.clipped(this.textRenderer, UiMetrics.readable(this.view.notice()), this.wide()), this.left(), this.height - 14, 15785671
             );
          }
 
@@ -234,7 +232,7 @@ final class DiplomacyScreen extends Screen {
                DiplomacyScreen.Proposal var9 = this.view.proposals().get(var8);
                context.drawTextWithShadow(
                   this.textRenderer,
-                  this.textRenderer.trimToWidth(var9.from() + " · " + var9.description(), this.wide() - 118),
+                  BotScreenUi.clipped(this.textRenderer, UiMetrics.readable(var9.from() + " · " + var9.description()), this.wide() - 118),
                   this.left() + 2,
                   70 + (var8 - var7) * 21,
                   16777215

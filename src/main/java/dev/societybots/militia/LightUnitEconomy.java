@@ -3,6 +3,7 @@ package dev.societybots.militia;
 import dev.societybots.fabric.CombatArms;
 import dev.societybots.fabric.HouseholdBank;
 import dev.societybots.fabric.LightBuyerAccess;
+import dev.societybots.fabric.IndependentAutonomy;
 import dev.societybots.fabric.LiveWars;
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -702,7 +703,7 @@ public final class LightUnitEconomy {
 
    private static void autonomousPurchase(MinecraftServer var0) {
       for (ServerPlayerEntity var1 : var0.getPlayerManager().getPlayerList()) {
-         if (LightBuyerAccess.liveIndependent(var1)) {
+         if (IndependentAutonomy.mayRecruit(var1)) {
             ServerWorld var3 = var1.getServerWorld();
             var var4 = var3.getEntitiesByClass(
                LightUnitEntity.class,
@@ -710,8 +711,9 @@ public final class LightUnitEconomy {
                var2 -> {
                   LightUnitLedger.Unit var3x = unit(var0, var2.unitId());
                   return var3x != null
-                     && (var3x.listed() || var3x.campaign().status() == LightUnitRecord.Status.FREE_CIVILIAN)
-                     && !var1.getUuid().equals(var3x.owner());
+                     && var3x.sale() == null && var3x.owner() == null
+                     && var3x.campaign().status() == LightUnitRecord.Status.FREE_CIVILIAN
+                     && IndependentAutonomy.mayApproachWorker(var1, var2.getBlockPos());
                }
             );
             if (!var4.isEmpty()) {

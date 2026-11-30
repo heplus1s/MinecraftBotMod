@@ -173,8 +173,7 @@ final class TitleScreen extends Screen {
 
    private void button(String var1, int var2, int var3, int var4, boolean var5, Runnable var6) {
       if (var4 >= 20) {
-         ButtonWidget var7 = ButtonWidget.builder(Text.literal(var1), var1x -> var6.run()).dimensions(var2, var3, var4, 18).build();
-         var7.active = var5;
+         ButtonWidget var7 = BotScreenUi.button(this.textRenderer, var1, "", var2, var3, var4, 18, var5, var6);
          this.addDrawableChild(var7);
       }
    }
@@ -301,6 +300,7 @@ final class TitleScreen extends Screen {
    @Override
    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
       this.renderBackground(context);
+      BotScreenUi.panel(context, this.left() - 4, 4, this.left() + this.wide() + 4, this.height - 5);
       context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 9, 16777215);
       if (this.view == null) {
          context.drawTextWithShadow(this.textRenderer, this.waiting ? "正在读取爵位记录…" : "未收到爵位记录，请刷新。", this.left(), 68, 16777215);
@@ -311,7 +311,7 @@ final class TitleScreen extends Screen {
          );
          if (!this.view.notice().isBlank()) {
             context.drawTextWithShadow(
-               this.textRenderer, this.textRenderer.trimToWidth(this.view.notice(), this.wide()), this.left(), this.height - 14, 15785671
+               this.textRenderer, BotScreenUi.clipped(this.textRenderer, UiMetrics.readable(this.view.notice()), this.wide()), this.left(), this.height - 14, 15785671
             );
          }
 

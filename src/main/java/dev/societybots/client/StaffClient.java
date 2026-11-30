@@ -49,6 +49,7 @@ public final class StaffClient implements ClientModInitializer {
    private static final Identifier JOB_VIEW = new Identifier("societybots", "profession_view_v1");
    private static final Identifier JOB_ACTION = new Identifier("societybots", "profession_action_v1");
    private static final Identifier MANAGE = new Identifier("societybots", "staff_manage_v1");
+   private static final Identifier SPAWN_LIGHT = new Identifier("societybots", "staff_manage_spawn_light_v1");
    private static final Identifier OPEN = new Identifier("societybots", "staff_open_family");
    private static final Identifier FUND = new Identifier("societybots", "staff_fund_family");
    private static final Identifier APPOINT = new Identifier("societybots", "staff_appoint_v3");
@@ -61,6 +62,7 @@ public final class StaffClient implements ClientModInitializer {
    @Override
    public void onInitializeClient() {
       WorkerClient.install();
+      StaffDetailsScreen.install();
       installView(VIEW, false, false, false, false);
       installView(CATALOG_VIEW, true, false, false, false);
       installView(EXPANDED_VIEW, true, true, false, false);
@@ -213,9 +215,8 @@ public final class StaffClient implements ClientModInitializer {
                         } else if (var4x.currentScreen instanceof StaffClient.CurrencyScreen var9x) {
                            var2xx = var9x.parent.page;
                         } else if (var4x.currentScreen instanceof StaffClient.ManagerScreen var10) {
-                           StaffClient.StaffScreen var8x = new StaffClient.StaffScreen(var33, var10.parent.page);
                            if (var33.admin()) {
-                              var4x.setScreen(new StaffClient.ManagerScreen(var8x, var10.generating, var10.listPage));
+                              var10.receiveStaff(var33);
                               return;
                            }
 
@@ -519,10 +520,7 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private ButtonWidget button(String var1, int var2, int var3, int var4, boolean var5, Runnable var6) {
-         ButtonWidget var7 = ButtonWidget.builder(Text.literal(this.textRenderer.trimToWidth(var1, Math.max(0, var4 - 7))), var1x -> var6.run())
-            .dimensions(var2, var3, var4, 19)
-            .build();
-         var7.active = var5;
+         ButtonWidget var7 = BotScreenUi.button(this.textRenderer, var1, "", var2, var3, var4, 19, var5, var6);
          this.addDrawableChild(var7);
          return var7;
       }
@@ -591,7 +589,7 @@ public final class StaffClient implements ClientModInitializer {
       @Override
       public void render(DrawContext context, int mouseX, int mouseY, float delta) {
          this.renderBackground(context);
-         context.fill(this.x(), 26, this.x() + this.panel(), this.height - 27, -367582414);
+         BotScreenUi.panel(context, this.x(), 26, this.x() + this.panel(), this.height - 27);
          context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 9, 16777215);
          if (this.pickingCurrency) {
             this.line(context, "只从银行支持的计价币种中选择。", 33, 10211060);
@@ -618,7 +616,7 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private void line(DrawContext var1, String var2, int var3, int var4) {
-         var1.drawTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(var2, this.panel() - 16), this.x() + 8, var3, var4);
+         var1.drawTextWithShadow(this.textRenderer, BotScreenUi.clipped(this.textRenderer, UiMetrics.readable(var2), this.panel() - 16), this.x() + 8, var3, var4);
       }
 
       @Override
@@ -758,10 +756,7 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private ButtonWidget button(String var1, int var2, int var3, int var4, boolean var5, Runnable var6) {
-         ButtonWidget var7 = ButtonWidget.builder(Text.literal(this.textRenderer.trimToWidth(var1, Math.max(0, var4 - 8))), var1x -> var6.run())
-            .dimensions(var2, var3, var4, 18)
-            .build();
-         var7.active = var5;
+         ButtonWidget var7 = BotScreenUi.button(this.textRenderer, var1, "", var2, var3, var4, 18, var5, var6);
          this.addDrawableChild(var7);
          return var7;
       }
@@ -972,7 +967,7 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private void writeLines(DrawContext var1, String var2, int var3, int var4, int var5) {
-         for (OrderedText var6 : this.textRenderer.wrapLines(Text.literal(var2), Math.max(1, this.panel() - 16))) {
+         for (OrderedText var6 : this.textRenderer.wrapLines(Text.literal(UiMetrics.readable(var2)), Math.max(1, this.panel() - 16))) {
             if (var3 + 10 > var4) {
                return;
             }
@@ -985,7 +980,7 @@ public final class StaffClient implements ClientModInitializer {
       @Override
       public void render(DrawContext context, int mouseX, int mouseY, float delta) {
          this.renderBackground(context);
-         context.fill(this.left(), 45, this.left() + this.panel(), this.height - 26, -367582414);
+         BotScreenUi.panel(context, this.left(), 43, this.left() + this.panel(), this.height - 27);
          context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 8, 16777215);
          int var5 = this.height - 27;
          if (this.view == null) {
@@ -1038,136 +1033,248 @@ public final class StaffClient implements ClientModInitializer {
    private record ManagerRow(String name, SpawnPreset preset, boolean online) {
    }
 
-   private static final class ManagerScreen extends Screen {
-      private final StaffClient.StaffScreen parent;
-      private boolean generating;
-      private int listPage;
-      private boolean submitted;
+   private enum ManagerTab { FORMAL, LIGHT, ROSTER }
 
-      ManagerScreen(StaffClient.StaffScreen var1, boolean var2, int var3) {
+   private static final class ManagerScreen extends Screen {
+      private static final List<String> LIGHT_KINDS = List.of("自由民", "工人", "卫兵");
+      private StaffClient.StaffScreen parent;
+      private ManagerTab tab;
+      private int listPage;
+      private int lightKind;
+      private int lightCount = 1;
+      private String owner = "";
+      private String notice = "";
+      private long submittedAt;
+
+      ManagerScreen(StaffClient.StaffScreen parent, ManagerTab tab, int page) {
          super(Text.literal("管理员 · Bot 生成与上线"));
-         this.parent = var1;
-         this.generating = var2;
-         this.listPage = var3;
+         this.parent = parent;
+         this.tab = tab;
+         this.listPage = page;
+      }
+
+      void receiveStaff(StaffClient.View view) {
+         this.parent = new StaffClient.StaffScreen(view, this.parent.page);
+         if (this.submittedAt != 0L) this.notice = "请求已结束；请查看游戏消息中的生成结果。";
+         this.submittedAt = 0L;
+         if (this.tab == ManagerTab.LIGHT && !this.lightSupported()) this.tab = ManagerTab.FORMAL;
+         this.clearAndInit();
+      }
+
+      private boolean waiting() { return this.submittedAt != 0L; }
+
+      private boolean lightSupported() {
+         return ClientPlayNetworking.canSend(SPAWN_LIGHT);
+      }
+
+      private UiMetrics.Frame frame() { return UiMetrics.frame(this.width, this.height, 420); }
+
+      private ButtonWidget addAction(String label, String tip, int x, int y, int w, boolean active, Runnable action) {
+         ButtonWidget button = BotScreenUi.button(this.textRenderer, label, tip, x, y, w, 19, active, action);
+         this.addDrawableChild(button);
+         return button;
+      }
+
+      private void openTab(ManagerTab next) {
+         this.tab = next;
+         this.listPage = 0;
+         this.notice = "";
+         this.clearAndInit();
+      }
+
+      private int perPage() {
+         var f = this.frame();
+         return UiMetrics.visibleRows(72, f.footer() - 20, 23, 19, 8)
+                * (this.tab == ManagerTab.FORMAL ? this.columns() : 1);
+      }
+
+      private int columns() { return this.frame().width() >= 325 ? 3 : 2; }
+      private List<SpawnPreset> presets() { return SpawnPreset.managerChoices(this.parent.view.expanded()); }
+      private int entries() { return this.tab == ManagerTab.FORMAL ? this.presets().size() : this.parent.view.roster().size(); }
+      private int maxPage() { return UiMetrics.lastPage(this.entries(), this.perPage()); }
+
+      private void page(int step) {
+         if (this.waiting()) return;
+         int next = Math.max(0, Math.min(this.maxPage(), this.listPage + step));
+         if (next != this.listPage) {
+            this.listPage = next;
+            this.clearAndInit();
+         }
       }
 
       @Override
       protected void init() {
-         int var1 = Math.min(390, this.width - 16);
-         int var2 = (this.width - var1) / 2;
-         int var3 = this.width / 2;
-         ButtonWidget var4 = ButtonWidget.builder(Text.literal("生成新 Bot"), var1x -> {
-            this.generating = true;
-            this.listPage = 0;
-            this.clearAndInit();
-         }).dimensions(var3 - 103, 29, 100, 19).build();
-         var4.active = !this.generating && !this.submitted;
-         this.addDrawableChild(var4);
-         ButtonWidget var5 = ButtonWidget.builder(Text.literal("已登记 / 上线"), var1x -> {
-            this.generating = false;
-            this.listPage = 0;
-            this.clearAndInit();
-         }).dimensions(var3 + 3, 29, 100, 19).build();
-         var5.active = this.generating && !this.submitted;
-         this.addDrawableChild(var5);
-         int var6 = this.generating ? 3 * Math.max(1, (this.height - 100) / 24) : Math.max(1, (this.height - 105) / 21);
-         List var7 = SpawnPreset.managerChoices(this.parent.view.expanded());
-         int var8 = this.generating ? var7.size() : this.parent.view.roster().size();
-         if (this.listPage * var6 >= var8) {
-            this.listPage = 0;
+         var f = this.frame();
+         int tabs = this.lightSupported() ? 3 : 2;
+         int sx = f.left() + 7, content = f.width() - 14;
+         int col = content / tabs;
+         this.addAction("生成正式 Bot", "在你现在的位置附近生成；可选择职业。", sx, 36, col - 3,
+               this.tab != ManagerTab.FORMAL && !this.waiting(), () -> this.openTab(ManagerTab.FORMAL));
+         if (this.lightSupported()) {
+            this.addAction("生成轻量 Bot", "在你现在的位置附近生成原版村民形态的单位。", sx + col, 36, col - 3,
+                  this.tab != ManagerTab.LIGHT && !this.waiting(), () -> this.openTab(ManagerTab.LIGHT));
          }
-
-         int var9 = this.listPage * var6;
-         int var10 = Math.min(var8, var9 + var6);
-
-         for (int var11 = var9; var11 < var10; var11++) {
-            int var12 = var11 - var9;
-            if (this.generating) {
-               int var13 = var1 / 3;
-               SpawnPreset var14 = (SpawnPreset)var7.get(var11);
-
-               String var15 = switch (var14) {
-                  case STANDARD -> "随机职业";
-                  case STEWARD -> "管家";
-                  case CRAFT_GROUP -> "工匠";
-                  default -> SpawnPreset.professionLabel(BotOccupation.Profession.valueOf(var14.name()));
-               };
-               ButtonWidget var16 = ButtonWidget.builder(Text.literal(this.textRenderer.trimToWidth(var15, var13 - 10)), var2x -> this.submit(var14, null))
-                  .dimensions(var2 + var12 % 3 * var13, 70 + var12 / 3 * 24, var13 - 4, 20)
-                  .build();
-               var16.active = !this.submitted && this.parent.view.roster().size() < 8;
-               this.addDrawableChild(var16);
-            } else {
-               StaffClient.ManagerRow var19 = this.parent.view.roster().get(var11);
-
-               String var20 = switch (var19.preset()) {
-                  case STANDARD -> "普通居民";
-                  case STEWARD -> "管家";
-                  case CRAFT_GROUP -> "工匠";
-                  default -> SpawnPreset.professionLabel(BotOccupation.Profession.valueOf(var19.preset().name()));
-               };
-               String var21 = var19.name() + " · " + var20 + " · " + (var19.online() ? "已在线" : "点击上线");
-               ButtonWidget var22 = ButtonWidget.builder(Text.literal(this.textRenderer.trimToWidth(var21, var1 - 8)), var2x -> this.submit(null, var19.name()))
-                  .dimensions(var2, 70 + var12 * 21, var1, 19)
-                  .build();
-               var22.active = !var19.online() && !this.submitted;
-               this.addDrawableChild(var22);
+         this.addAction("已登记 / 上线", "按 Bot 已保存的位置恢复上线，不会创建新 Bot。", sx + col * (tabs - 1), 36, col - 3,
+               this.tab != ManagerTab.ROSTER && !this.waiting(), () -> this.openTab(ManagerTab.ROSTER));
+         if (this.tab == ManagerTab.LIGHT) {
+            this.initLight(f, sx, content);
+         } else {
+            this.listPage = Math.min(this.listPage, this.maxPage());
+            int per = this.perPage(), start = this.listPage * per;
+            for (int index = start; index < Math.min(start + per, this.entries()); index++) {
+               int slot = index - start;
+               if (this.tab == ManagerTab.FORMAL) {
+                  SpawnPreset preset = this.presets().get(index);
+                  int n = this.columns(), cell = content / n;
+                  this.addAction(presetLabel(preset, true), "按此职业在当前位置附近生成正式 Bot。",
+                        sx + slot % n * cell, 72 + slot / n * 23, cell - 4,
+                        !this.waiting() && this.parent.view.roster().size() < Roster.MAX, () -> this.submit(preset, null));
+               } else {
+                  StaffClient.ManagerRow row = this.parent.view.roster().get(index);
+                  int y = 72 + slot * 23;
+                  int detailWidth = StaffDetailsScreen.available() ? 62 : 0;
+                  this.addAction(row.name() + "  ·  " + presetLabel(row.preset(), false) + "  ·  " + (row.online() ? "已在线" : "未上线"),
+                        row.online() ? "该居民已在线。" : "尝试按原来的安全位置上线。",
+                        sx, y, content - detailWidth, !row.online() && !this.waiting(), () -> this.submit(null, row.name()));
+                  if (detailWidth != 0) {
+                     this.addAction("详情", "查看身份、归属、工作、央行余额和已登记领地。",
+                           sx + content - detailWidth + 4, y, detailWidth - 4, !this.waiting(),
+                           () -> StaffDetailsScreen.open(this.client, this, row.name()));
+                  }
+               }
             }
+            this.addAction("上一页", "也可以用滚轮翻页。", sx, f.footer(), 54, this.listPage > 0 && !this.waiting(), () -> this.page(-1));
+            this.addAction("下一页", "也可以用滚轮翻页。", sx + 58, f.footer(), 54,
+                  this.listPage < this.maxPage() && !this.waiting(), () -> this.page(1));
          }
-
-         ButtonWidget var17 = ButtonWidget.builder(Text.literal("上一页"), var1x -> {
-            this.listPage--;
-            this.clearAndInit();
-         }).dimensions(var2, this.height - 29, 58, 19).build();
-         var17.active = this.listPage > 0 && !this.submitted;
-         this.addDrawableChild(var17);
-         ButtonWidget var18 = ButtonWidget.builder(Text.literal("下一页"), var1x -> {
-            this.listPage++;
-            this.clearAndInit();
-         }).dimensions(var2 + 63, this.height - 29, 58, 19).build();
-         var18.active = var10 < var8 && !this.submitted;
-         this.addDrawableChild(var18);
-         this.addDrawableChild(ButtonWidget.builder(Text.literal("返回"), var1x -> this.close()).dimensions(var2 + var1 - 56, this.height - 29, 56, 19).build());
+         this.addAction("返回", "返回人员管理。", f.right() - 66, f.footer(), 58, true, this::close);
       }
 
-      private void submit(SpawnPreset var1, String var2) {
-         if (!this.submitted && ClientPlayNetworking.canSend(StaffClient.MANAGE)) {
-            PacketByteBuf var3 = PacketByteBufs.create();
-            var3.writeUuid(this.parent.view.session());
-            var3.writeByte(var2 == null ? 0 : 1);
-            if (var2 == null) {
-               var3.writeByte(var1.ordinal());
-            } else {
-               var3.writeString(var2, 16);
-            }
+      private void initLight(UiMetrics.Frame f, int x, int w) {
+         int column = w / LIGHT_KINDS.size();
+         for (int i = 0; i < LIGHT_KINDS.size(); i++) {
+            final int kind = i;
+            this.addAction(LIGHT_KINDS.get(i), i == 0 ? "生成无归属的自由民。" : "生成有归属的轻量单位。",
+                  x + i * column, 73, column - 4, i != this.lightKind && !this.waiting(), () -> {
+                     this.lightKind = kind;
+                     if (kind == 0) this.owner = "";
+                     this.clearAndInit();
+                  });
+         }
+         this.addAction("−", "减少数量。", x, 101, 25, this.lightCount > 1 && !this.waiting(), () -> this.changeCount(-1));
+         this.addAction("数量：" + this.lightCount + " / 8", "每次最多生成八名。", x + 29, 101, 91, false, () -> {});
+         this.addAction("+", "增加数量。", x + 124, 101, 25, this.lightCount < 8 && !this.waiting(), () -> this.changeCount(1));
+         TextFieldWidget ownerField = new TextFieldWidget(this.textRenderer, x, 130, w, 19, Text.literal("归属玩家"));
+         ownerField.setMaxLength(16);
+         ownerField.setTextPredicate(value -> value.matches("[A-Za-z0-9_]{0,16}"));
+         ownerField.setText(this.owner);
+         ownerField.setPlaceholder(Text.literal(this.lightKind == 0 ? "自由民不指定归属" : "归属玩家名（留空为自己）"));
+         ownerField.setEditable(this.lightKind != 0 && !this.waiting());
+         ownerField.setChangedListener(value -> this.owner = value);
+         this.addDrawableChild(ownerField);
+         this.addAction("在当前位置生成轻量 Bot · " + this.lightCount + " 名" + LIGHT_KINDS.get(this.lightKind),
+               "服务端会重新检查管理员权限和这个维度的安全落点。", x, 159, w,
+               !this.waiting() && this.lightSupported(), this::submitLight);
+      }
 
-            ClientPlayNetworking.send(StaffClient.MANAGE, var3);
-            this.submitted = true;
+      private void changeCount(int step) {
+         this.lightCount = Math.max(1, Math.min(8, this.lightCount + step));
+         this.clearAndInit();
+      }
+
+      private static String presetLabel(SpawnPreset preset, boolean creating) {
+         return switch (preset) {
+            case STANDARD -> creating ? "随机职业" : "普通居民";
+            case STEWARD -> "管家";
+            case CRAFT_GROUP -> "工匠";
+            default -> SpawnPreset.professionLabel(BotOccupation.Profession.valueOf(preset.name()));
+         };
+      }
+
+      private void submit(SpawnPreset preset, String name) {
+         if (this.waiting() || !ClientPlayNetworking.canSend(MANAGE)) return;
+         PacketByteBuf buf = PacketByteBufs.create();
+         buf.writeUuid(this.parent.view.session());
+         buf.writeByte(name == null ? 0 : 1);
+         if (name == null) buf.writeByte(preset.ordinal()); else buf.writeString(name, 16);
+         this.sendManage(MANAGE, buf);
+      }
+
+      private void submitLight() {
+         if (this.waiting() || !this.lightSupported()) return;
+         PacketByteBuf buf = PacketByteBufs.create();
+         buf.writeUuid(this.parent.view.session());
+         buf.writeByte(this.lightKind);
+         buf.writeByte(this.lightCount);
+         buf.writeString(this.lightKind == 0 ? "" : this.owner, 16);
+         this.sendManage(SPAWN_LIGHT, buf);
+      }
+
+      private void sendManage(Identifier channel, PacketByteBuf buf) {
+         this.submittedAt = System.nanoTime();
+         this.notice = "请求已发送，正在等待服务器检查安全落点…";
+         ClientPlayNetworking.send(channel, buf);
+         this.clearAndInit();
+      }
+
+      @Override
+      public void tick() {
+         if (this.waiting() && System.nanoTime() - this.submittedAt >= 30_000_000_000L) {
+            this.submittedAt = 0;
+            this.notice = "未收到服务器回执。先查看聊天或刷新列表，避免重复生成。";
+            StaffClient.requestStaff();
             this.clearAndInit();
          }
+      }
+
+      @Override
+      public boolean mouseScrolled(double x, double y, double amount) {
+         var f = this.frame();
+         if (amount != 0 && this.tab != ManagerTab.LIGHT && f.inList(x, y, 72)) {
+            this.page(amount > 0 ? -1 : 1);
+            return true;
+         }
+         return super.mouseScrolled(x, y, amount);
       }
 
       @Override
       public void render(DrawContext context, int mouseX, int mouseY, float delta) {
          this.renderBackground(context);
-         context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 12, 16777215);
-         String var5 = this.submitted ? "等待生成或上线，请查看聊天提示" : (this.generating ? "自动命名 · 可选职业 · 不签合同或扣款" : "只恢复已登记的 Bot，不重复生成");
-         context.drawCenteredTextWithShadow(this.textRenderer, Text.literal(var5), this.width / 2, 55, 10211060);
+         var f = this.frame();
+         BotScreenUi.panel(context, f.left(), 6, f.right(), this.height - 6);
+         BotScreenUi.title(context, this.textRenderer, this.title, f, 14);
+         int tabs = this.lightSupported() ? 3 : 2;
+         int slot = this.tab == ManagerTab.FORMAL ? 0 : this.tab == ManagerTab.LIGHT ? 1 : tabs - 1;
+         int cell = (f.width() - 14) / tabs;
+         int marker = f.left() + 7 + slot * cell;
+         context.fill(marker, 55, marker + cell - 3, 57, 0xFF71C9B7);
+         String location = switch (this.tab) {
+            case FORMAL -> "当前位置附近生成 · 正式居民 " + this.parent.view.roster().size() + " / " + Roster.MAX;
+            case LIGHT -> "当前位置附近生成 · 选择类型、数量与归属";
+            case ROSTER -> "已登记者按保存位置恢复上线";
+         };
+         BotScreenUi.label(context, this.textRenderer, location, f.left() + 8, 59, f.width() - 16, BotScreenUi.MUTED);
+         if (this.tab != ManagerTab.LIGHT && this.entries() == 0) {
+            BotScreenUi.label(context, this.textRenderer, "暂无已登记的正式居民。", f.left() + 8, 80, f.width() - 16, BotScreenUi.MUTED);
+         }
+         if (this.tab != ManagerTab.LIGHT) {
+            BotScreenUi.label(context, this.textRenderer, (this.listPage + 1) + " / " + (this.maxPage() + 1),
+                  f.left() + 126, f.footer() + 5, f.width() - 200, BotScreenUi.MUTED);
+         }
+         if (!this.notice.isBlank()) {
+            BotScreenUi.label(context, this.textRenderer, this.notice, f.left() + 8, f.footer() - 16, f.width() - 16,
+                  this.waiting() ? BotScreenUi.ACCENT : BotScreenUi.TEXT);
+         }
          super.render(context, mouseX, mouseY, delta);
       }
 
       @Override
-      public void close() {
-         if (this.client != null) {
-            this.client.setScreen(this.parent);
-         }
-      }
+      public void close() { if (this.client != null) this.client.setScreen(this.parent); }
 
       @Override
-      public boolean shouldPause() {
-         return false;
-      }
+      public boolean shouldPause() { return false; }
    }
+
 
    private record Row(
       UUID id, String name, String status, String actual, String recommendation, long remaining, String practice, String draft, int payable, int baseCents
@@ -1179,6 +1286,7 @@ public final class StaffClient implements ClientModInitializer {
       private final StaffClient.View view;
       private int page;
       private int offset;
+      private int bodyShift;
       private StaffClient.Row editing;
       private long openedAt;
       private int payOffset;
@@ -1208,46 +1316,28 @@ public final class StaffClient implements ClientModInitializer {
          boolean var1 = ClientPlayNetworking.canSend(StaffClient.JOB_ACTION);
          boolean var2 = WorkerClient.available();
          boolean var3 = DiplomacyScreen.available();
-         int var4 = this.panel() / (PAGES.size() + (var1 ? 1 : 0) + (var2 ? 1 : 0) + (var3 ? 1 : 0));
-
-         for (int var5 = 0; var5 < PAGES.size(); var5++) {
-            int var6 = var5;
-            ButtonWidget var7 = ButtonWidget.builder(Text.literal(PAGES.get(var5)), var2x -> {
-               this.page = var6;
+         int total = PAGES.size() + (var1 ? 1 : 0) + (var2 ? 1 : 0) + (var3 ? 1 : 0);
+         int cols = UiMetrics.tabColumns(this.panel() - 10, total, 52);
+         int cell = (this.panel() - 10) / cols;
+         this.bodyShift = 21 * ((total - 1) / cols);
+         for (int index = 0; index < PAGES.size(); index++) {
+            final int selected = index;
+            this.nav(index, cols, cell, PAGES.get(index), index != this.page, () -> {
+               this.page = selected;
                this.offset = 0;
                this.editing = null;
                this.clearAndInit();
-            }).dimensions(this.left() + var5 * var4, 29, var4 - 2, 20).build();
-            var7.active = var5 != this.page;
-            this.addDrawableChild(var7);
+            });
          }
-
-         if (var1) {
-            this.addDrawableChild(
-               ButtonWidget.builder(Text.literal("任务进度"), var1x -> this.openJobs(0)).dimensions(this.left() + PAGES.size() * var4, 29, var4 - 2, 20).build()
-            );
-         }
-
-         if (var2) {
-            this.addDrawableChild(
-               ButtonWidget.builder(Text.literal("轻量单位"), var1x -> WorkerClient.open(this))
-                  .dimensions(this.left() + (PAGES.size() + (var1 ? 1 : 0)) * var4, 29, var4 - 2, 20)
-                  .build()
-            );
-         }
-
-         if (var3) {
-            this.addDrawableChild(
-               ButtonWidget.builder(Text.literal("外交"), var1x -> DiplomacyScreen.open(this))
-                  .dimensions(this.left() + (PAGES.size() + (var1 ? 1 : 0) + (var2 ? 1 : 0)) * var4, 29, var4 - 2, 20)
-                  .build()
-            );
-         }
+         int extra = PAGES.size();
+         if (var1) this.nav(extra++, cols, cell, "任务进度", true, () -> this.openJobs(0));
+         if (var2) this.nav(extra++, cols, cell, "轻量单位", true, () -> WorkerClient.open(this));
+         if (var3) this.nav(extra, cols, cell, "外交／爵位", true, () -> DiplomacyScreen.open(this));
 
          if (this.view.admin() && ClientPlayNetworking.canSend(StaffClient.MANAGE)) {
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Bot 管理"), var1x -> {
                if (this.client != null) {
-                  this.client.setScreen(new StaffClient.ManagerScreen(this, true, 0));
+                  this.client.setScreen(new StaffClient.ManagerScreen(this, ManagerTab.FORMAL, 0));
                }
             }).dimensions(this.left() + this.panel() - 61, 7, 59, 18).build());
          }
@@ -1263,7 +1353,7 @@ public final class StaffClient implements ClientModInitializer {
 
          if (this.page == 2 || this.page == 3) {
             ButtonWidget var9 = ButtonWidget.builder(Text.literal(this.page == 2 ? "打开招募列表" : "打开买断列表"), var1x -> this.openJobs(this.page))
-               .dimensions(this.left() + 12, 116, 110, 20)
+               .dimensions(this.left() + 12, this.body(116), 110, 20)
                .build();
             var9.active = var1;
             this.addDrawableChild(var9);
@@ -1274,23 +1364,23 @@ public final class StaffClient implements ClientModInitializer {
                PacketByteBuf var2x = PacketByteBufs.create();
                var2x.writeUuid(this.view.session());
                ClientPlayNetworking.send(StaffClient.PAY_DUE, var2x);
-            }).dimensions(this.left() + 12, 107, 94, 20).build());
+            }).dimensions(this.left() + 12, this.body(107), 94, 20).build());
          }
 
          if (this.page == 4 && this.view.ready() && this.view.bank() && ClientPlayNetworking.canSend(StaffClient.PAY_SCHEDULE)) {
             this.addDrawableChild(ButtonWidget.builder(Text.literal(this.payOffset == 99 ? "开启自动" : "关闭自动"), var1x -> {
                this.payOffset = this.payOffset == 99 ? 0 : 99;
                this.clearAndInit();
-            }).dimensions(this.left() + 12, 132, 70, 20).build());
+            }).dimensions(this.left() + 12, this.body(132), 70, 20).build());
             if (this.payOffset != 99) {
                this.addDrawableChild(ButtonWidget.builder(Text.literal("−1 日"), var1x -> {
                   this.payOffset = Math.max(-5, this.payOffset - 1);
                   this.clearAndInit();
-               }).dimensions(this.left() + 88, 132, 47, 20).build());
+               }).dimensions(this.left() + 88, this.body(132), 47, 20).build());
                this.addDrawableChild(ButtonWidget.builder(Text.literal("+1 日"), var1x -> {
                   this.payOffset = Math.min(5, this.payOffset + 1);
                   this.clearAndInit();
-               }).dimensions(this.left() + 140, 132, 47, 20).build());
+               }).dimensions(this.left() + 140, this.body(132), 47, 20).build());
             }
 
             ButtonWidget var10 = ButtonWidget.builder(Text.literal("保存设定"), var1x -> {
@@ -1298,7 +1388,7 @@ public final class StaffClient implements ClientModInitializer {
                var2x.writeUuid(this.view.session());
                var2x.writeByte(this.payOffset);
                ClientPlayNetworking.send(StaffClient.PAY_SCHEDULE, var2x);
-            }).dimensions(this.left() + 193, 132, 75, 20).build();
+            }).dimensions(this.left() + 193, this.body(132), 75, 20).build();
             var10.active = this.payOffset != this.view.payOffset();
             this.addDrawableChild(var10);
          }
@@ -1308,23 +1398,23 @@ public final class StaffClient implements ClientModInitializer {
                PacketByteBuf var2x = PacketByteBufs.create();
                var2x.writeUuid(this.view.session());
                ClientPlayNetworking.send(StaffClient.FUND_CASH, var2x);
-            }).dimensions(this.left() + 12, 136, 125, 20).build());
+            }).dimensions(this.left() + 12, this.body(136), 125, 20).build());
          }
 
          if (this.page == 5 && this.view.bank() && this.view.balance().isEmpty() && ClientPlayNetworking.canSend(StaffClient.OPEN)) {
             this.addDrawableChild(
-               ButtonWidget.builder(Text.literal("开立银行家庭账户"), var1x -> this.confirmOpening()).dimensions(this.left() + 12, 107, 124, 20).build()
+               ButtonWidget.builder(Text.literal("开立银行家庭账户"), var1x -> this.confirmOpening()).dimensions(this.left() + 12, this.body(107), 124, 20).build()
             );
          }
 
          if (this.page == 5 && this.view.bank() && !this.view.balance().isEmpty() && ClientPlayNetworking.canSend(StaffClient.FUND)) {
-            TextFieldWidget var11 = new TextFieldWidget(this.textRenderer, this.left() + 12, 107, 96, 20, Text.literal("拨款金额"));
+            TextFieldWidget var11 = new TextFieldWidget(this.textRenderer, this.left() + 12, this.body(107), 96, 20, Text.literal("拨款金额"));
             var11.setMaxLength(10);
             var11.setTextPredicate(var0 -> var0.matches("[0-9]{0,10}"));
             var11.setPlaceholder(Text.literal("整数央行券"));
             var11.setText(this.fundingValue);
             ButtonWidget var12 = ButtonWidget.builder(Text.literal("预览拨款"), var1x -> this.confirmFunding(Integer.parseInt(this.fundingValue)))
-               .dimensions(this.left() + 114, 107, 86, 20)
+               .dimensions(this.left() + 114, this.body(107), 86, 20)
                .build();
             var12.active = validFunding(this.fundingValue);
             var11.setChangedListener(var2x -> {
@@ -1335,6 +1425,13 @@ public final class StaffClient implements ClientModInitializer {
             this.addDrawableChild(var12);
          }
       }
+
+      private void nav(int index, int cols, int cell, String label, boolean active, Runnable action) {
+         this.addDrawableChild(BotScreenUi.button(this.textRenderer, label, label, this.left() + 5 + index % cols * cell,
+            29 + index / cols * 21, cell - 3, 19, active, action));
+      }
+
+      private int body(int y) { return y + this.bodyShift; }
 
       private void openJobs(int var1) {
          if (this.client != null && ClientPlayNetworking.canSend(StaffClient.JOB_ACTION)) {
@@ -1350,10 +1447,11 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private int visibleWorkers() {
-         return Math.max(1, (this.height - 146) / 19);
+         return Math.max(1, UiMetrics.visibleRows(this.body(95), this.height - 30, 19, 17, 12) - 1);
       }
 
       private void initStaff() {
+         this.offset = Math.min(this.offset, Math.max(0, this.rows().size() - 1 - this.visibleWorkers()));
          int var1 = this.left() + 8;
          if (this.view.ready() && ClientPlayNetworking.canSend(StaffClient.TERMS)) {
             int var2 = Math.min(126, this.panel() / 3);
@@ -1365,11 +1463,11 @@ public final class StaffClient implements ClientModInitializer {
                   if (this.client != null) {
                      this.client.setScreen(new StaffClient.CurrencyScreen(this));
                   }
-               }).dimensions(var1, 56, var5, 19).build();
+               }).dimensions(var1, this.body(56), var5, 19).build();
                var6.active = var3;
                this.addDrawableChild(var6);
             } else {
-               TextFieldWidget var9 = new TextFieldWidget(this.textRenderer, var1, 56, var2, 19, Text.literal("工资金额"));
+               TextFieldWidget var9 = new TextFieldWidget(this.textRenderer, var1, this.body(56), var2, 19, Text.literal("工资金额"));
                var9.setMaxLength(17);
                var9.setTextPredicate(var0 -> var0.matches("[0-9]{0,12}(\\.[0-9]{0,4})?"));
                var9.setPlaceholder(Text.literal("工资金额"));
@@ -1384,11 +1482,11 @@ public final class StaffClient implements ClientModInitializer {
                   if (this.editing != null && var3x.matches("[0-9]{1,12}(\\.[0-9]{1,4})?")) {
                      this.submitTerms(this.editing.id(), var3x);
                   }
-               }).dimensions(var1 + var2 + 5, 56, 88, 19).build());
+               }).dimensions(var1 + var2 + 5, this.body(56), 88, 19).build());
                this.addDrawableChild(ButtonWidget.builder(Text.literal("取消"), var1x -> {
                   this.editing = null;
                   this.clearAndInit();
-               }).dimensions(var1 + var2 + 97, 56, 43, 19).build());
+               }).dimensions(var1 + var2 + 97, this.body(56), 43, 19).build());
             }
          }
 
@@ -1403,7 +1501,7 @@ public final class StaffClient implements ClientModInitializer {
                boolean var14 = var7 == 0;
                this.addDrawableChild(
                   ButtonWidget.builder(Text.literal(this.canFees() ? "费用" : "编辑"), var3x -> this.rowActions(var13, var14))
-                     .dimensions(this.left() + this.panel() - 48, 95 + var7 * 19, 39, 17)
+                     .dimensions(this.left() + this.panel() - 48, this.body(95) + var7 * 19, 39, 17)
                      .build()
                );
             }
@@ -1531,17 +1629,17 @@ public final class StaffClient implements ClientModInitializer {
 
       private void drawStaff(DrawContext var1, int var2) {
          if (!this.view.ready()) {
-            var1.drawTextWithShadow(this.textRenderer, "人员账本不可用", var2, 81, 16742263);
+            var1.drawTextWithShadow(this.textRenderer, "人员账本不可用", var2, this.body(81), 16742263);
          } else {
             int var3 = this.panel() - 65;
             StaffClient.Row var4 = this.rows().isEmpty() ? null : this.rows().get(0).orElse(null);
             String var5 = var4 != null && !var4.practice().isBlank() ? (this.page == 0 ? "管家：" : "军官：") + var4.practice() : "人员 / 身份";
-            var1.drawTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(var5, Math.max(0, var3 / 3 - 3)), var2, 81, 10211060);
-            var1.drawTextWithShadow(this.textRenderer, "合同工资", var2 + var3 / 3, 81, 10211060);
+            var1.drawTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(var5, Math.max(0, var3 / 3 - 3)), var2, this.body(81), 10211060);
+            var1.drawTextWithShadow(this.textRenderer, "合同工资", var2 + var3 / 3, this.body(81), 10211060);
             var1.drawTextWithShadow(
-               this.textRenderer, this.textRenderer.trimToWidth("推荐 · " + this.currencyName(), Math.max(0, var3 * 3 / 10 - 3)), var2 + var3 / 2, 81, 10211060
+               this.textRenderer, this.textRenderer.trimToWidth("推荐 · " + this.currencyName(), Math.max(0, var3 * 3 / 10 - 3)), var2 + var3 / 2, this.body(81), 10211060
             );
-            var1.drawTextWithShadow(this.textRenderer, "下次发薪", var2 + var3 * 4 / 5, 81, 10211060);
+            var1.drawTextWithShadow(this.textRenderer, "下次发薪", var2 + var3 * 4 / 5, this.body(81), 10211060);
 
             for (int var6 = 0; var6 <= this.visibleWorkers(); var6++) {
                int var7 = var6 == 0 ? 0 : this.offset + var6;
@@ -1550,12 +1648,13 @@ public final class StaffClient implements ClientModInitializer {
                }
 
                StaffClient.Row var8 = this.rows().get(var7).orElse(null);
-               int var9 = 99 + var6 * 19;
+               int var9 = this.body(99) + var6 * 19;
+               BotScreenUi.card(var1, var2 - 4, var9 - 4, this.panel() - 16, 17, var6 == 0);
                String var10 = var6 == 0 ? (this.page == 0 ? "管家 " : "军官 ") : "";
                if (var8 == null) {
                   var1.drawTextWithShadow(this.textRenderer, var10 + "— 空缺", var2, var9, 13227231);
                } else {
-                  String var11 = var10 + var8.name() + (var6 == 0 ? "" : (var8.status().equals("BUYOUT") ? " · 买断" : " · 受雇"));
+                  String var11 = var10 + var8.name() + (var6 == 0 ? "" : " · " + UiMetrics.readable(var8.status()));
                   this.column(var1, var11, var2, var9, var3 / 3 - 3);
                   this.column(var1, var8.actual().isEmpty() ? "—" : var8.actual(), var2 + var3 / 3, var9, var3 / 6 - 3);
                   this.column(var1, var8.recommendation().isEmpty() ? "暂无报价" : var8.recommendation(), var2 + var3 / 2, var9, var3 * 3 / 10 - 3);
@@ -1566,7 +1665,7 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private void column(DrawContext var1, String var2, int var3, int var4, int var5) {
-         var1.drawTextWithShadow(this.textRenderer, this.textRenderer.trimToWidth(var2, Math.max(0, var5)), var3, var4, 16777215);
+         BotScreenUi.label(var1, this.textRenderer, var2, var3, var4, var5, BotScreenUi.TEXT);
       }
 
       private static boolean validFunding(String var0) {
@@ -1608,10 +1707,10 @@ public final class StaffClient implements ClientModInitializer {
       @Override
       public void render(DrawContext context, int mouseX, int mouseY, float delta) {
          this.renderBackground(context);
-         context.fill(this.left(), 53, this.left() + this.panel(), this.page < 2 ? this.height - 6 : Math.min(this.height - 6, 204), -367582414);
-         context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.left() + 72, 12, 16777215);
+         BotScreenUi.panel(context, this.left(), 4, this.left() + this.panel(), this.height - 6);
+         BotScreenUi.label(context, this.textRenderer, this.title.getString(), this.left() + 10, 12, this.panel() - 135, BotScreenUi.TEXT);
          int var5 = this.left() + 12;
-         byte var6 = 62;
+         int var6 = this.body(62);
          switch (this.page) {
             case 0:
             case 1:
@@ -1636,8 +1735,8 @@ public final class StaffClient implements ClientModInitializer {
                String var8 = this.payOffset == 99
                   ? "关闭"
                   : (this.payOffset == 0 ? "到期日" : (this.payOffset < 0 ? "提前 " : "延后 ") + Math.abs(this.payOffset) + " 游戏日");
-               context.drawTextWithShadow(this.textRenderer, "自动发薪：" + var8 + (this.payOffset != this.view.payOffset() ? "（未保存）" : ""), var5, 158, 10211060);
-               context.drawTextWithShadow(this.textRenderer, "前后各 5 游戏日为正常发薪期，逾期仍可补发。", var5, 174, 13227231);
+               context.drawTextWithShadow(this.textRenderer, "自动发薪：" + var8 + (this.payOffset != this.view.payOffset() ? "（未保存）" : ""), var5, this.body(158), 10211060);
+               context.drawTextWithShadow(this.textRenderer, "前后各 5 游戏日为正常发薪期，逾期仍可补发。", var5, this.body(174), 13227231);
                break;
             case 5:
                String var7 = !this.view.bank() ? "银行接口不可用" : (this.view.balance().isEmpty() ? "尚无可显示余额" : "央行券 " + this.view.balance());
@@ -1648,6 +1747,21 @@ public final class StaffClient implements ClientModInitializer {
          }
 
          super.render(context, mouseX, mouseY, delta);
+      }
+
+      @Override
+      public boolean mouseScrolled(double x, double y, double amount) {
+         if (this.page < 2 && amount != 0 && y >= this.body(95) && y < this.height - 26
+               && x >= this.left() && x < this.left() + this.panel()) {
+            int limit = Math.max(0, this.rows().size() - 1 - this.visibleWorkers());
+            int next = Math.max(0, Math.min(limit, this.offset + (amount > 0 ? -1 : 1)));
+            if (next != this.offset) {
+               this.offset = next;
+               this.clearAndInit();
+            }
+            return true;
+         }
+         return super.mouseScrolled(x, y, amount);
       }
 
       @Override

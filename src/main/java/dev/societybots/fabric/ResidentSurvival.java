@@ -86,6 +86,22 @@ final class ResidentSurvival {
                     bot.getHungerManager().getFoodLevel(), bot.getHealth());
     }
 
+    static boolean blocksAutonomy(ServerPlayerEntity bot) {
+        int hunger = bot.getHungerManager().getFoodLevel();
+        return busy(bot.getServer(), bot.getUuid()) || urgentDanger(bot) || !threats(bot).isEmpty()
+                || SurvivalPolicy.mustSuspend(false, hunger, bot.getHealth()) && findFood(bot, hunger) >= 0;
+    }
+
+    static boolean needsForage(ServerPlayerEntity bot) {
+        int hunger = bot.getHungerManager().getFoodLevel();
+        return SurvivalPolicy.mustSuspend(false, hunger, bot.getHealth()) && findFood(bot, hunger) < 0;
+    }
+
+    static boolean forageRange(ServerPlayerEntity bot, BlockPos pos) {
+        return bot.getBlockY() == pos.getY() && !bot.getBlockPos().equals(pos)
+                && bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(pos)) < 1.7 && WorkWalk.reachable(bot, pos);
+    }
+
     static void interrupt(MinecraftServer server, UUID id) {
         var active = ACTIVE.get(server);
         if (active != null) {
@@ -248,6 +264,7 @@ final class ResidentSurvival {
             var state = world.getBlockState(p);
             if (!state.isOf(Blocks.SWEET_BERRY_BUSH) || state.get(SweetBerryBushBlock.AGE) != 3) continue;
             if (!world.canPlayerModifyAt(bot,p) || !LandAuthority.mayWork(bot,p) || !WorkWalk.reachable(bot,p)) continue;
+            if (LightBuyerAccess.liveIndependent(bot) && !IndependentAutonomy.mayHarvest(bot, p)) continue;
             candidate = p.toImmutable();
             best = distance;
         }

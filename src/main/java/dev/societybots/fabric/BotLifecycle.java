@@ -95,34 +95,8 @@ final class BotLifecycle {
         }
         return false;
     }
-    private static Path defaultHomePath(MinecraftServer server) {
-        return server.getSavePath(WorldSavePath.ROOT).resolve("societybots-world-spawn.tsv");
-    }
-    private static Optional<Roster.Home> defaultHome(MinecraftServer server) throws IOException {
-        var path=defaultHomePath(server);
-        if(Files.notExists(path)) return Optional.empty();
-        if(Files.size(path)>1024) throw new IOException("invalid Bot spawn configuration size");
-        var parts=Files.readString(path).strip().split("\t",-1);
-        if(parts.length!=4) throw new IOException("invalid Bot spawn configuration");
-        try { return Optional.of(new Roster.Home(parts[0],Integer.parseInt(parts[1]),Integer.parseInt(parts[2]),Integer.parseInt(parts[3]))); }
-        catch(IllegalArgumentException invalid) { throw new IOException("invalid Bot spawn point",invalid); }
-    }
     static int setDefaultHome(ServerCommandSource source) {
-        if(!ResidentActors.canConfigure(source) || source.getPlayer()==null)
-            return error(source,"请管理员在游戏里站到 Bot 出生点再设置。");
-        var at=BlockPos.ofFloored(source.getPosition());
-        if(!safe(source.getWorld(),at)) return error(source,"出生点需要已加载、安全地面和两格净空。");
-        var chosen=home(source.getWorld(),at);
-        var path=defaultHomePath(source.getServer());
-        Path stage=null;
-        try {
-            stage=Files.createTempFile(path.getParent(),"societybots-spawn-",".tmp");
-            Files.writeString(stage,chosen.dimension()+"\t"+chosen.x()+"\t"+chosen.y()+"\t"+chosen.z()+"\n");
-            Files.move(stage,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-        } catch(IOException error) { return error(source,"未保存 Bot 出生点。"); }
-        finally { if(stage!=null) try { Files.deleteIfExists(stage); } catch(IOException ignored) { } }
-        source.sendFeedback(()->Text.literal("已保存本世界的 Bot 默认出生点，仅用于随后新建的 Bot；玩家出生点未改变。"),false);
-        return 1;
+        return error(source,"全局生成点已停用。管理员可在游戏中就近生成，或使用 /botmod create [名称] at <x> <y> <z>；已有 Bot 请用 /botmod set-home <名称>。");
     }
     private static boolean autoStart() throws IOException {
         var file = FabricLoader.getInstance().getConfigDir().resolve("societybots.properties");
@@ -174,16 +148,29 @@ final class BotLifecycle {
     static int create(ServerCommandSource source, String name) {
         return create(source,name,SpawnPreset.STANDARD,()->{});
     }
-    @SuppressWarnings("resource")
+    static int createAt(ServerCommandSource source, String name, BlockPos explicit) {
+        return create(source,name,SpawnPreset.STANDARD,()->{},explicit);
+    }
     static int create(ServerCommandSource source,String name,SpawnPreset preset,Runnable finished) {
+        return create(source,name,preset,finished,null);
+    }
+    @SuppressWarnings("resource")
+    private static int create(ServerCommandSource source,String name,SpawnPreset preset,Runnable finished,BlockPos explicit) {
         var server = source.getServer();
+        if (!server.isOnThread() || !ResidentActors.canConfigure(source)) return error(source,"仅管理员可以生成正式 Bot。");
         var roster = ROSTERS.get(server);
         if (roster == null || roster.bots().size()>=Roster.MAX) return error(source,"登记表不可用或已达上限。");
         if (name != null && (!Roster.validName(name) || roster.find(name).isPresent() || occupied(server,name)))
             return error(source,"Bot 名称无效或已占用。");
-        final Roster.Home home;
-        try { home=defaultHome(server).orElseGet(()->home(source.getWorld(),BlockPos.ofFloored(source.getPosition()))); }
-        catch(IOException error) { return error(source,"Bot 默认出生点配置无效，未在其他位置生成。"); }
+        var player=source.getPlayer();
+        if(explicit==null && player==null)
+            return error(source,"控制台生成正式 Bot 需要坐标：/botmod create [名称] at <x> <y> <z>。");
+        var world=explicit==null?player.getServerWorld():source.getWorld();
+        var pos=explicit==null?SpawnPlacement.near(player.getBlockPos()).stream().filter(p->SpawnPlacement.clear(world,p)).findFirst().orElse(null)
+                : SpawnPlacement.clear(world,explicit)?explicit:null;
+        if(pos==null) return error(source,explicit==null?"你当前位置 3 格内没有已加载的安全落点，未生成正式 Bot。"
+                :"指定坐标不安全、已占用或区块未加载，未生成正式 Bot。");
+        var home=home(world,pos);
         return name==null ? createAutomatic(source,roster,home,preset,finished,new HashSet<>(),4)
                 : createWithName(source,roster,name,home,preset,finished,null,0);
     }
@@ -285,7 +272,8 @@ final class BotLifecycle {
                 return "此登记不是可自动生成的离线假人身份。";
         }
         var pos=new BlockPos(home.x(),home.y(),home.z());
-        for (var w:server.getWorlds()) if (w.getRegistryKey().getValue().toString().equals(home.dimension()) && safe(w,pos))
+        for (var w:server.getWorlds()) if (w.getRegistryKey().getValue().toString().equals(home.dimension())
+                && (expected==null?SpawnPlacement.clear(w,pos):safe(w,pos)))
             return null;
         return "出生点不安全或区块未加载，未生成 Bot。";
     }

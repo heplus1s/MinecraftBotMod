@@ -35,6 +35,7 @@ final class WorkWalk {
    private final CarpetMotion motion;
    private UUID combatOwner;
    private Predicate<BlockPos> combatGate = var0 -> true;
+   private Predicate<BlockPos> movementGate = pos -> true;
    private final long deadline;
    private Routes route;
    private final Set<Routes.Pos> interactionStands;
@@ -163,8 +164,14 @@ final class WorkWalk {
       return (Entity)(this.horse == null ? this.bot : this.horse);
    }
 
+   WorkWalk restrict(Predicate<BlockPos> gate) {
+      this.movementGate = gate;
+      this.route = routeFrom(this.mover().getBlockPos(), this.point ? Set.of(node(this.target).pos()) : this.interactionStands);
+      return this;
+   }
+
    private boolean supportsMove(BlockPos var1) {
-      return (this.combatOwner == null || CombatBoundary.safe(this.world, this.combatOwner, var1) && this.combatGate.test(var1))
+      return this.movementGate.test(var1) && (this.combatOwner == null || CombatBoundary.safe(this.world, this.combatOwner, var1) && this.combatGate.test(var1))
          && (this.horse == null ? standable(this.bot, var1) : suitableGround(this.bot, var1));
    }
 
@@ -329,7 +336,7 @@ final class WorkWalk {
       return !var0.isOutOfHeightLimit(var1) && var0.getWorldBorder().contains(var1) && var0.getChunkManager().isChunkLoaded(var1.getX() >> 4, var1.getZ() >> 4);
    }
 
-   private static boolean loadedBetween(ServerWorld var0, BlockPos var1, BlockPos var2) {
+   static boolean loadedBetween(ServerWorld var0, BlockPos var1, BlockPos var2) {
       for (int var3 = Math.min(var1.getX(), var2.getX()) >> 4; var3 <= Math.max(var1.getX(), var2.getX()) >> 4; var3++) {
          for (int var4 = Math.min(var1.getZ(), var2.getZ()) >> 4; var4 <= Math.max(var1.getZ(), var2.getZ()) >> 4; var4++) {
             if (!var0.getChunkManager().isChunkLoaded(var3, var4)) {

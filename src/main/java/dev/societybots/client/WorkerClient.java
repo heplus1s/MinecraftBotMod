@@ -167,8 +167,7 @@ final class WorkerClient {
       }
 
       private void button(String var1, Runnable var2, int var3, int var4, int var5, boolean var6) {
-         ButtonWidget var7 = ButtonWidget.builder(Text.literal(var1), var1x -> var2.run()).dimensions(var3, var4, var5, 20).build();
-         var7.active = var6 && !this.waiting;
+         ButtonWidget var7 = BotScreenUi.button(this.textRenderer, var1, "", var3, var4, var5, 20, var6 && !this.waiting, var2);
          this.addDrawableChild(var7);
       }
 
@@ -197,6 +196,8 @@ final class WorkerClient {
       @Override
       public void render(DrawContext context, int mouseX, int mouseY, float delta) {
          this.renderBackground(context);
+         var frame = UiMetrics.frame(this.width, this.height, 394);
+         BotScreenUi.panel(context, frame.left(), 5, frame.right(), this.height - 6);
          context.drawCenteredTextWithShadow(this.textRenderer, this.title, this.width / 2, 13, 16777215);
          String var5 = this.view.notice().isBlank()
             ? (
@@ -209,10 +210,10 @@ final class WorkerClient {
                   )
             )
             : this.view.notice();
-         String var6 = this.textRenderer.trimToWidth(var5, Math.max(20, this.width - 18));
+         String var6 = BotScreenUi.clipped(this.textRenderer, UiMetrics.readable(var5), Math.max(20, frame.width() - 15));
          context.drawCenteredTextWithShadow(this.textRenderer, Text.literal(var6), this.width / 2, 60, 14540253);
          if (this.economy && this.view.preview() != 0) {
-            List<String> var7 = Arrays.asList(this.view.terms().split("\\R", 3));
+            List<String> var7 = Arrays.asList(UiMetrics.readable(this.view.terms()).split("\\R", 3));
             short var8 = 200;
 
             for (String var9 : var7) {

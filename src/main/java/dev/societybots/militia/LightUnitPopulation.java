@@ -1,7 +1,5 @@
 package dev.societybots.militia;
 
-import dev.societybots.fabric.LandAuthority;
-import dev.societybots.fabric.LiveWars;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -19,13 +17,11 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BellBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
-import net.minecraft.command.argument.EntityArgumentType;
 import net.minecraft.entity.LivingEntity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
-import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -52,64 +48,7 @@ final class LightUnitPopulation {
             tick(var0);
          }
       });
-      CommandRegistrationCallback.EVENT
-         .register(
-            (var0, var1, var2) -> var0.register(
-               CommandManager.literal("botmod-light")
-                  .requires(var0x -> var0x.hasPermissionLevel(2))
-                  .then(CommandManager.literal("spawn").executes(var0x -> {
-                     ServerPlayerEntity var1x = var0x.getSource().getPlayerOrThrow();
-                     if (!spawnNear(var1x.getServerWorld(), var1x.getBlockPos(), var1x.getBlockPos(), 1, false)) {
-                        var1x.sendMessage(Text.literal("附近没有安全位置，或轻量人口已满。"), false);
-                        return 0;
-                     } else {
-                        var1x.sendMessage(Text.literal("已生成 1 名自由工人。"), false);
-                        return 1;
-                     }
-                  }))
-                  .then(
-                     CommandManager.literal("guard")
-                        .then(
-                           CommandManager.argument("owner", EntityArgumentType.player())
-                              .executes(
-                                 var0x -> {
-                                    ServerPlayerEntity var1x = var0x.getSource().getPlayerOrThrow();
-                                    ServerPlayerEntity var2x = EntityArgumentType.getPlayer(var0x, "owner");
-                                    ServerWorld var3 = var1x.getServerWorld();
-                                    if (var2x.getServerWorld() == var3
-                                       && var2x.getBlockPos().isWithinDistance(var1x.getPos(), 8.0)
-                                       && !LiveWars.recruitmentSealed(var2x, var1x.getBlockPos())) {
-                                       LightUnitEntity var4 = new LightUnitEntity(var3);
-
-                                       for (BlockPos var5 : BlockPos.iterate(var1x.getBlockPos().add(-2, 0, -2), var1x.getBlockPos().add(2, 0, 2))) {
-                                          if (safeGround(var3, var5) && LandAuthority.mayActAutonomously(var3, var2x.getUuid(), var5)) {
-                                             var4.refreshPositionAndAngles(var5.getX() + 0.5, var5.getY(), var5.getZ() + 0.5, 0.0F, 0.0F);
-                                             if (var3.isSpaceEmpty(var4) && var3.getOtherEntities(var4, var4.getBoundingBox()).isEmpty()) {
-                                                if (!var4.assignOwnedRole(var2x.getUuid(), var5, LightUnitLedger.Kind.SOLDIER)) {
-                                                   return 0;
-                                                }
-
-                                                if (var3.spawnEntity(var4)) {
-                                                   var1x.sendMessage(Text.literal("新增未装备卫兵 " + var4.unitId() + "，请领主亲自交付冷兵器。"), false);
-                                                   return 1;
-                                                }
-
-                                                var4.cancelNew();
-                                                return 0;
-                                             }
-                                          }
-                                       }
-
-                                       return 0;
-                                    } else {
-                                       return 0;
-                                    }
-                                 }
-                              )
-                        )
-                  )
-            )
-         );
+      CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> dispatcher.register(LightAdminSpawn.command()));
    }
 
    private static void loadLimits() {

@@ -18,7 +18,6 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.hit.HitResult.Type;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
 
 public final class WorkerNetwork {
    public static final Identifier PANEL = new Identifier("societybots", "workers_panel_v3");
@@ -198,7 +197,7 @@ public final class WorkerNetwork {
       ServerWorld var2 = var0.getServerWorld();
       if (var1 <= 1) {
          if (var0.hasPermissionLevel(2)) {
-            spawn(var0, var1 == 0 ? 1 : 10);
+            LightAdminSpawn.request(var0.getCommandSource(), 1, var1 == 0 ? 1 : 10, "", null);
          }
       } else {
          WorkerNetwork.Selection var3 = SELECTED.get(var0);
@@ -238,43 +237,6 @@ public final class WorkerNetwork {
                   : "工位、权限或手上货物不合适，未改派。"
             );
          }
-      }
-   }
-
-   private static void spawn(ServerPlayerEntity var0, int var1) {
-      ServerWorld var2 = var0.getServerWorld();
-      BlockPos var3 = var0.getBlockPos();
-      if (!WorkerLand.permits(var2, var0.getUuid(), var3)) {
-         say(var0, "要在你自己的领地上招工。");
-      } else {
-         int var4 = var2.getEntitiesByClass(LightUnitEntity.class, new Box(var3).expand(16.0), var0x -> true).size();
-         int var5 = 0;
-
-         for (int var6 = 1; var6 <= 4 && var5 < var1 && var4 + var5 < 32; var6++) {
-            for (int var7 = -var6; var7 <= var6 && var5 < var1 && var4 + var5 < 32; var7++) {
-               for (int var8 = -var6; var8 <= var6 && var5 < var1 && var4 + var5 < 32; var8++) {
-                  if (Math.max(Math.abs(var7), Math.abs(var8)) == var6) {
-                     BlockPos var9 = var3.add(var7, 0, var8);
-                     if (LightUnitPopulation.safeGround(var2, var9) && WorkerLand.permits(var2, var0.getUuid(), var9)) {
-                        LightUnitEntity var10 = new LightUnitEntity(var2);
-                        var10.refreshPositionAndAngles(var9.getX() + 0.5, var9.getY(), var9.getZ() + 0.5, 0.0F, 0.0F);
-                        if (var2.isSpaceEmpty(var10)
-                           && var2.getOtherEntities(var10, var10.getBoundingBox()).isEmpty()
-                           && var10.assignOwner(var0.getUuid(), var3)) {
-                           if (var2.spawnEntity(var10)) {
-                              var5++;
-                              SELECTED.put(var0, new WorkerNetwork.Selection(var10.getUuid(), null, null, var2.getTime() + 2400L));
-                           } else {
-                              var10.cancelNew();
-                           }
-                        }
-                     }
-                  }
-               }
-            }
-         }
-
-         say(var0, var5 == 0 ? "这里没有空位，或附近工人已满。" : "到场工人：" + var5 + " 名。");
       }
    }
 
