@@ -324,16 +324,19 @@ public final class IndependentAutonomy {
 
     private static boolean ownedOrUntouched(ServerPlayerEntity bot, BlockPos pos) {
         ServerWorld world = bot.getServerWorld();
+        // The whole-chunk survey is a settlement siting rule, not a harvest rule.
+        // Keep claims, native villages, active blueprints and nearby construction protected.
         return safeWalk(bot, pos) && world.canPlayerModifyAt(bot, pos)
-                && VillageSettlements.constructionClear(world, bot.getUuid(), pos)
-                && VillageSettlements.noConstructionInBand(world, pos);
+                && !BlueprintProjects.reserved(world, pos)
+                && VillageSettlements.constructionClear(world, bot.getUuid(), pos);
     }
 
     private static boolean matches(ServerWorld world, BlockPos pos, BlockState state, Goal goal) {
         if (goal == Goal.FOOD) return state.isOf(Blocks.SWEET_BERRY_BUSH) && state.get(SweetBerryBushBlock.AGE) == 3;
         if (state.hasBlockEntity()) return false;
         if (goal == Goal.ORE) {
-            if (!(state.isOf(Blocks.STONE) || state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.COPPER_ORE)
+            // Plain stone cannot be distinguished from player-placed masonry here.
+            if (!(state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.COPPER_ORE)
                     || state.isOf(Blocks.DEEPSLATE_COAL_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE)
                     || state.isOf(Blocks.DEEPSLATE_COPPER_ORE))) return false;
             for (Direction d : Direction.values()) {

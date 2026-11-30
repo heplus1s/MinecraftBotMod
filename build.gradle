@@ -1,7 +1,7 @@
 plugins {
     id 'fabric-loom' version '1.6.12'
 }
-version = '0.1.7-ux-autonomy.1'
+version = '0.1.7-ux-autonomy.2'
 group = 'dev.societybots'
 base { archivesName = 'societybots' }
 repositories { maven { url = 'https://maven.fabricmc.net/' }; mavenCentral() }
