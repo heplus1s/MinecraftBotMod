@@ -396,7 +396,7 @@ final class BlueprintCatalog {
                   var43 = validatePalette(var4.getList("palette", 10));
                }
 
-               ArrayList var45 = var3 ? new ArrayList() : null;
+               ArrayList<BlueprintCatalog.Cell> var45 = var3 ? new ArrayList<>() : null;
                BitSet var47 = new BitSet(var6.getX() * var6.getY() * var6.getZ());
                NbtList var48 = var4.getList("blocks", 10);
                if (var48.size() > 32768) {
@@ -454,7 +454,7 @@ final class BlueprintCatalog {
                      }
 
                      return new BlueprintCatalog.Scan(
-                        new BlueprintCatalog.Metadata(var1, var6, var49), (List<BlueprintCatalog.Cell>)(var45 == null ? List.of() : var45)
+                        new BlueprintCatalog.Metadata(var1, var6, var49), var45 == null ? List.of() : var45
                      );
                   }
                }
