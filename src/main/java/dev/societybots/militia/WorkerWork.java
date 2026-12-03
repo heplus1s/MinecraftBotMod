@@ -26,6 +26,7 @@ public final class WorkerWork {
       HURT("我受了伤，先回营地歇会儿。"),
       NO_ACCESS("这块地如今不归咱们使，我先停手。"),
       UNAVAILABLE("工位没准备好，活儿先搁一搁。"),
+      SUPPLY_FAILED("准备种子失败：材料箱缺失、无种子或路线超时，已停止派工；现有物品保留。"),
       WAGE_DUE("东家，这期工钱还没结。"),
       TRADING("价签已挂，交割前我先候着。"),
       FREE("解了差事，我去寻个落脚处。"),

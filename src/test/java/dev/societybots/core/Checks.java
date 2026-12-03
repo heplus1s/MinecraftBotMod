@@ -641,6 +641,7 @@ public final class Checks {
         check(ticket.accept(wireGoal.name(),restricted,110).isEmpty(),"well formed output cannot widen abilities");
     }
     public static void main(String[] args) {
+        try { WorkProgressTest.run(); } catch (Exception failure) { throw new AssertionError(failure); }
         localModel();
         physicalCounter();
         blueprintBoundary();

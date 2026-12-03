@@ -47,7 +47,9 @@ final class ResidentBreaks {
                 var journal=PayrollJournal.read(server.getSavePath(WorldSavePath.ROOT).resolve("societybots-payroll.tsv"));
                 for(var row:journal.entries()) {
                     var e=row.agreement();
-                    if(e.scheme()==Employment.Scheme.INDEPENDENT || entries.containsKey(e.bot()) || busy(server,e.bot())
+                    if(e.scheme()==Employment.Scheme.INDEPENDENT
+                            || WorkProgress.standby(e,HiredStandby.assigned(server,e.bot()))
+                            || entries.containsKey(e.bot()) || busy(server,e.bot())
                             || now<stamps.getOrDefault(e.bot(),0L)) continue;
                     var bot=server.getPlayerManager().getPlayer(e.bot());
                     var stamp=SocietyBotsMod.ordinaryStamp(bot);

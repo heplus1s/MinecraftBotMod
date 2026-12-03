@@ -64,6 +64,7 @@ public final class LightUnitEntity extends VillagerEntity {
    private LightUnitRecord.Status campaign = LightUnitRecord.Status.OWNED;
    private boolean carrying;
    private boolean deathSettled;
+   private final java.util.Map<UUID, Long> interactions = new java.util.HashMap<>();
    private long truceUntil;
    private long nextStrike;
    private WorkerWork.Kind kind = WorkerWork.Kind.IDLE;
@@ -82,6 +83,8 @@ public final class LightUnitEntity extends VillagerEntity {
    private WorkerWork.State state = WorkerWork.State.IDLE;
    private boolean resting;
    private boolean fetchSeed;
+   private final dev.societybots.core.WorkProgress seedPreparation = new dev.societybots.core.WorkProgress();
+   private boolean standbyApproached;
    private boolean escorting;
    private boolean combatPath;
 
@@ -171,7 +174,7 @@ public final class LightUnitEntity extends VillagerEntity {
          && this.getTarget() == null
          && this.blueprintGoal == null
          && !this.busyCargo()
-         && (this.campaign == LightUnitRecord.Status.FREE_CIVILIAN || this.campaign == LightUnitRecord.Status.OWNED && this.kind == WorkerWork.Kind.IDLE);
+         && this.campaign == LightUnitRecord.Status.FREE_CIVILIAN;
    }
 
    public UUID unitId() {
@@ -241,6 +244,8 @@ public final class LightUnitEntity extends VillagerEntity {
          this.food = null;
          this.cell = 0;
          this.fetchSeed = false;
+          this.seedPreparation.clear();
+          this.standbyApproached = false;
          this.setTarget(null);
          if (var3 != this.campaign) {
             if (this.hostile()) {
@@ -354,11 +359,14 @@ public final class LightUnitEntity extends VillagerEntity {
    @Override
    public ActionResult interactMob(PlayerEntity player, Hand hand) {
       if (hand != Hand.MAIN_HAND) {
-         return ActionResult.PASS;
+         return ActionResult.CONSUME;
       } else if (player instanceof ServerPlayerEntity var3) {
          if (player.isSpectator()) {
             return ActionResult.PASS;
          } else {
+            long now = this.getWorld().getTime();
+            this.interactions.entrySet().removeIf(entry -> entry.getValue() != now);
+            if (this.interactions.put(player.getUuid(), now) != null) return ActionResult.CONSUME;
             boolean var4 = this.belongs(player.getUuid());
             LightUnitLedger.Unit var5 = LightUnitEconomy.unit(this.getServer(), this.unitId());
             if (var5 == null) {
@@ -706,7 +714,7 @@ public final class LightUnitEntity extends VillagerEntity {
          if (this.getNavigation().isIdle() && this.age >= this.nextPath && this.loadedCorridor(var1, var3, 8.0) && WorkerLand.pathBudget(var1)) {
             this.nextPath = this.age + 20;
             this.pathGoal = var3;
-            Path var10 = this.getNavigation().findPathTo(var3, 0);
+            Path var10 = this.getNavigation().findPathTo(var3, 1);
             if (var10 != null) {
                this.getNavigation().startMovingAlong(var10, 0.8);
             }
@@ -1082,7 +1090,14 @@ public final class LightUnitEntity extends VillagerEntity {
             this.pause(WorkerWork.State.NO_ACCESS);
          }
       } else if (this.kind == WorkerWork.Kind.IDLE) {
-         this.pause(WorkerWork.State.IDLE);
+         if (this.state != WorkerWork.State.SUPPLY_FAILED) this.state = WorkerWork.State.IDLE;
+         if (this.camp == null) this.camp = this.getBlockPos().toImmutable();
+         if (!var3.test(this.camp) || !this.loadedCorridor(var1, this.camp, 26.0)) this.stopWalking();
+         else if (this.near(this.camp)) this.stopWalking();
+         else if (!this.standbyApproached) {
+            this.nearOrWalk(var1, this.camp);
+            this.standbyApproached = this.pathGoal != null;
+         }
       } else if (!WorkerLand.loaded(var1, this.source) || !WorkerLand.loaded(var1, this.target)) {
          this.pause(WorkerWork.State.UNAVAILABLE);
       } else if (var5.test(this.source) && var5.test(this.target)) {
@@ -1183,17 +1198,37 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean seedTrip(ServerWorld var1, Predicate<BlockPos> var2) {
+      this.seedPreparation.begin(var1.getTime());
+      if (this.seedPreparation.expired(var1.getTime()) || !LightWork.containerAvailable(var1, this.target, var2)) {
+         this.giveUpSeeds();
+         return false;
+      }
       if (!this.nearOrWalk(var1, this.target)) {
          return false;
       } else {
          ItemStack var3 = LightWork.take(var1, this.target, var2, var0 -> var0.isOf(Items.WHEAT_SEEDS), 8);
+         if (var3.isEmpty()) {
+            this.giveUpSeeds();
+            return false;
+         }
          this.keepSeed(var3);
          if (!var3.isEmpty()) {
             this.cargo.setStack(0, var3);
          }
 
+         this.seedPreparation.clear();
          return true;
       }
+   }
+
+   private void giveUpSeeds() {
+      this.fetchSeed = false;
+      this.seedPreparation.clear();
+      this.kind = WorkerWork.Kind.IDLE;
+      this.camp = this.getBlockPos().toImmutable();
+      this.standbyApproached = false;
+      this.pause(WorkerWork.State.SUPPLY_FAILED);
+      this.repaint();
    }
 
    private void haul(ServerWorld var1, Predicate<BlockPos> var2) {
@@ -1298,7 +1333,8 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean near(BlockPos var1) {
-      return var1 != null && var1.isWithinDistance(this.getPos(), 3.2);
+      return var1 != null && dev.societybots.core.WorkProgress.arrived(
+         this.getBlockX(), this.getBlockY(), this.getBlockZ(), var1.getX(), var1.getY(), var1.getZ());
    }
 
    private boolean nearOrWalk(ServerWorld var1, BlockPos var2) {
@@ -1319,7 +1355,7 @@ public final class LightUnitEntity extends VillagerEntity {
           {
             this.nextPath = this.age + 60;
             this.pathGoal = var2;
-            Path var5 = this.getNavigation().findPathTo(var2, 2);
+            Path var5 = this.getNavigation().findPathTo(var2, 1);
             if (var5 != null) {
                this.getNavigation().startMovingAlong(var5, 1.0);
             }
@@ -1342,6 +1378,8 @@ public final class LightUnitEntity extends VillagerEntity {
          && !this.busyCargo()
          && !BlueprintProjects.crewAssigned(var1, this.unitId())) {
          this.refreshContract(var6);
+         this.seedPreparation.clear();
+         this.standbyApproached = false;
          if (var2 == WorkerWork.Kind.IDLE) {
             this.kind = var2;
             this.haulOrderer = null;

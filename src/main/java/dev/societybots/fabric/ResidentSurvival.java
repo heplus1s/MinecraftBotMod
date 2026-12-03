@@ -326,7 +326,7 @@ final class ResidentSurvival {
         }
         exits.sort(Comparator.comparingDouble(Escape::clearance).reversed());
         for (var exit : exits) {
-            var walk = WorkWalk.toPoint(bot, exit.pos());
+            var walk = WorkWalk.toExactPoint(bot, exit.pos());
             if (walk.isPresent()) return Optional.of(new RouteRetreat(walk.orElseThrow()));
         }
         // A glass/stone-floor fire block or magma source has no legal pathfinder origin.

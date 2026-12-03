@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "societybots",
-  "version": "0.1.7",
+  "version": "0.1.7-live-fixes.2",
   "name": "服务器居民 | Society Bots",
   "description": "Resident simulation for dedicated and single-player worlds.",
   "environment": "*",

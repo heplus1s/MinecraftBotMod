@@ -1,0 +1,47 @@
+package dev.societybots.core;
+
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+public final class WorkProgressTest {
+    @Test void liveFixPolicies() throws Exception { run(); }
+    static void run() throws Exception {
+        for (int x=-1;x<=1;x++) for(int y=-1;y<=1;y++) for(int z=-1;z<=1;z++)
+            check(WorkProgress.arrived(10+x,64+y,20+z,10,64,20), "adjacent arrival");
+        check(!WorkProgress.arrived(12,64,20,10,64,20), "two horizontal blocks");
+        check(!WorkProgress.arrived(10,66,20,10,64,20), "two vertical blocks");
+        check(!WorkProgress.arrived(Integer.MIN_VALUE,0,0,Integer.MAX_VALUE,0,0), "coordinate overflow");
+        var prep = new WorkProgress();
+        check(!prep.expired(999999), "ordinary idle work has no supply timer");
+        prep.begin(100);
+        prep.begin(1000);
+        check(!prep.expired(1299), "allow bounded preparation");
+        check(prep.expired(1300), "missing box, stock, path or space cannot wait forever");
+        check(prep.expired(1400), "waiting does not reset progress");
+        prep.progress(1400);
+        check(!prep.expired(1400), "productive step resets timer");
+        check(prep.expired(1399), "clock rollback fails closed");
+        prep.clear();
+        check(!prep.expired(999999), "completed work leaves preparation");
+        var bot=UUID.randomUUID(); var owner=UUID.randomUUID();
+        var terms=new Employment.Terms(BigDecimal.ONE,WagePricing.SERVER_MONTH_TICKS,3);
+        var hire=Employment.waged(UUID.randomUUID(),bot,owner,terms,100);
+        check(WorkProgress.standby(hire,false), "fresh hire waits");
+        check(!WorkProgress.standby(hire,true), "assignment preempts standby");
+        check(!WorkProgress.standby(new Employment(hire.contractId(),bot,null,
+            Employment.Scheme.INDEPENDENT,null,0,0),false), "released worker is independent");
+        var dir=Files.createTempDirectory("standby-check-");
+        var file=dir.resolve("payroll.tsv");
+        try {
+            var journal=PayrollJournal.read(file);
+            var price=new WagePricing.ContractPrice(bot,"notes",BigDecimal.ONE,WagePricing.SERVER_MONTH_TICKS);
+            check(journal.add(new Payroll.State(hire,price,null)), "save existing payroll format");
+            var restored=PayrollJournal.read(file).entries().get(0).agreement();
+            check(restored.equals(hire) && WorkProgress.standby(restored,false), "standby survives payroll reload");
+        } finally { Files.deleteIfExists(file); Files.deleteIfExists(dir); }
+        System.out.println("WorkProgressTest passed");
+    }
+    private static void check(boolean value,String message) { if(!value) throw new AssertionError(message); }
+}

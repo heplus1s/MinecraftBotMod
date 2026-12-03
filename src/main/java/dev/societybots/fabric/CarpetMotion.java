@@ -20,15 +20,22 @@ final class CarpetMotion {
         }
     }
     private static final class Binding { static final Api API=Api.bind(); }
+    private ServerPlayerEntity bot;
     private final Api api;
     private final Object pack;
     private CarpetMotion(Api api,Object pack) { this.api=api; this.pack=pack; }
     static Optional<CarpetMotion> open(ServerPlayerEntity bot) {
         if(!SocietyBotsMod.isRegisteredOrdinary(bot) || Binding.API==null) return Optional.empty();
-        try { return Optional.ofNullable(Binding.API.pack.invoke(bot)).map(p->new CarpetMotion(Binding.API,p)); }
+        try { return Optional.ofNullable(Binding.API.pack.invoke(bot)).map(p->bind(bot,p)); }
         catch(ReflectiveOperationException | RuntimeException unavailable) { return Optional.empty(); }
     }
+    private static CarpetMotion bind(ServerPlayerEntity bot,Object pack) {
+        var motion=new CarpetMotion(Binding.API,pack);
+        motion.bot=bot;
+        return motion;
+    }
     boolean move(Vec3d current,Vec3d destination) {
+        bot.setJumping(destination.y > current.y + 0.1);
         var delta=destination.subtract(current);
         double distance=delta.horizontalLength();
         float yaw=(float)Math.toDegrees(Math.atan2(-delta.x,delta.z));
@@ -43,6 +50,7 @@ final class CarpetMotion {
         }
     }
     void stop() {
+        bot.setJumping(false);
         try { api.stop.invoke(pack); }
         catch(ReflectiveOperationException | RuntimeException unavailable) {
             try { api.forward.invoke(pack,0f); api.strafe.invoke(pack,0f); }

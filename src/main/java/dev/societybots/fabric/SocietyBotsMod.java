@@ -125,6 +125,7 @@ public final class SocietyBotsMod implements ModInitializer {
       LiveWars.install();
       BankPayroll.install();
       LiveHiring.install();
+      HiredStandby.install();
       LiveBuyout.install();
       LiveRedemption.install();
       FamilyRosterAccess.install();

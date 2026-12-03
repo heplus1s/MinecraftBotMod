@@ -90,7 +90,7 @@ public final class IndependentAutonomy {
 
     static void install() {
         ServerTickEvents.START_SERVER_TICK.register(server -> SESSIONS.getOrDefault(server, Map.of()).values().forEach(s -> {
-            if (s.job != null && preempted(s.bot)) s.stop();
+            if (s.job != null && (!LightBuyerAccess.liveIndependent(s.bot) || preempted(s.bot))) s.stop();
         }));
         ServerTickEvents.END_SERVER_TICK.register(IndependentAutonomy::tick);
     }
@@ -255,7 +255,7 @@ public final class IndependentAutonomy {
                 defer(s, p, now);
                 continue;
             }
-            WorkWalk route = close ? null : (foodStand == null ? WorkWalk.toInteraction(s.bot, p) : WorkWalk.toPoint(s.bot, foodStand))
+            WorkWalk route = close ? null : (foodStand == null ? WorkWalk.toInteraction(s.bot, p) : WorkWalk.toExactPoint(s.bot, foodStand))
                     .map(r -> r.restrict(pos -> safeWalk(s.bot, pos))).orElse(null);
             if (close || route != null) {
                 if (goal == Goal.FOOD && close && !ResidentSurvival.forageRange(s.bot, p)) {
@@ -265,7 +265,7 @@ public final class IndependentAutonomy {
                         defer(s, p, now);
                         continue;
                     }
-                    route = WorkWalk.toPoint(s.bot, stance).map(r -> r.restrict(pos -> safeWalk(s.bot, pos))).orElse(null);
+                    route = WorkWalk.toExactPoint(s.bot, stance).map(r -> r.restrict(pos -> safeWalk(s.bot, pos))).orElse(null);
                     if (route == null) {
                         defer(s, p, now);
                         continue;

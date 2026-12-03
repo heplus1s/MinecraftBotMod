@@ -864,7 +864,9 @@ final class ProfessionActions {
       ServerPlayerEntity var2 = var1.bot();
       ServerWorld var3 = var1.world();
       long var4 = var3.getTime();
-      if (var0.done() >= var1.quantity()) {
+      if (var0.preparation.expired(var4) && !var0.logistics() && !var0.casting) {
+         return finish(var0, "准备物资超时：检查材料箱、库存、背包空位及路线；已取物品保留在背包。" + var0.last);
+      } else if (var0.done() >= var1.quantity()) {
          return finish(var0, "已完成");
       } else if (var4 >= var0.deadline) {
          return finish(var0, "已达工单期限，停止剩余步骤");
@@ -922,6 +924,7 @@ final class ProfessionActions {
                      return true;
                   } else {
                      ProfessionActions.Action var8 = (ProfessionActions.Action)var13.orElseThrow();
+                     if (var8.preparation()) var0.preparation.begin(var4);
                      if (!inside(var0, var8)) {
                         return finish(var0, "动作目标不在已确认范围");
                      } else {
@@ -1096,11 +1099,12 @@ final class ProfessionActions {
    private static boolean ready(ProfessionActions.Job var0, ProfessionActions.Action var1) {
       return var1.requiresSight()
          ? WorkWalk.reachable(var0.order.bot(), var1.target())
-         : var0.order.bot().getPos().squaredDistanceTo(Vec3d.ofBottomCenter(var1.target())) <= 1.44;
+         : WorkWalk.arrived(var0.order.bot().getBlockPos(), var1.target());
    }
 
    private static void accept(ProfessionActions.Job var0, boolean var1) {
       if (var1) {
+         var0.preparation.clear();
          if (!var0.logistics()) {
             var0.performed++;
          }
@@ -1209,6 +1213,7 @@ final class ProfessionActions {
       long version;
       long checkRights;
       long deadline;
+      final dev.societybots.core.WorkProgress preparation = new dev.societybots.core.WorkProgress();
       boolean waiting;
       boolean resting;
       boolean casting;
