@@ -789,6 +789,13 @@ final class ProfessionActions {
       }
    }
 
+   static boolean stopEmployee(ServerPlayerEntity owner, UUID id) {
+      var state = STATES.get(owner.getServer());
+      var job = state == null ? null : state.jobs.get(id);
+      if (job == null || job.order.owner() != owner) return false;
+      job.halt(); finish(job, "工单已取消"); state.jobs.remove(id, job); return true;
+   }
+
    static String cancel(ServerPlayerEntity var0, String var1) {
       ProfessionActions.State var2 = STATES.get(var0.getServer());
       if (WorkAssignments.cancel(var0, var1) || MilitaryWork.cancel(var0, var1) || ConstructionWork.cancel(var0, var1)) {

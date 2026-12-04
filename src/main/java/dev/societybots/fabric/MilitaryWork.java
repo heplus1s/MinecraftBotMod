@@ -145,6 +145,12 @@ final class MilitaryWork {
             .toList();
    }
 
+   static boolean stopEmployee(ServerPlayerEntity owner, UUID id) {
+      var live = LIVE.get(owner.getServer()); var patrol = live == null ? null : live.get(id);
+      if (patrol == null || patrol.owner != owner) return false;
+      patrol.record("发起人取消了这份任务。"); patrol.stop(); live.remove(id, patrol); return true;
+   }
+
    static boolean cancel(ServerPlayerEntity var0, String var1) {
       Map<UUID, MilitaryWork.Patrol> var2 = LIVE.get(var0.getServer());
       if (var2 == null) {
@@ -183,6 +189,48 @@ final class MilitaryWork {
             return "军官、据点或工作状态不可用，未派工。";
          }
       }
+   }
+
+   static void managedMuster(ServerPlayerEntity owner, ServerPlayerEntity officer, String site, WorkSites.Pin pin) {
+      var actorRole = ManagedEmployees.leader(owner, officer.getUuid());
+      if (actorRole == null || actorRole.profession() != BotOccupation.Profession.OFFICER
+            || !dev.societybots.core.ManagedMode.available(AdvancedPriorities.level(officer))) return;
+      var order = new ChatWorkOrder.Draft(List.of(officer.getUuid()), ChatWorkOrder.Kind.SCOUT, site, null, null,
+            ChatWorkOrder.SiteKind.HOSTILE_SITE, ChatWorkOrder.Bearing.N);
+      if (!ChatOrderIntake.canAsk(owner, order)) return;
+      ProfessionTrace.step(officer, BotOccupation.Profession.OFFICER, "MUSTER");
+      int offered = 0;
+      for (var row : StaffEconomy.read(owner).tables().military()) {
+         if (row.seat() != StaffTables.Seat.MEMBER || row.member() == null || !row.member().role().profession().enlisted()) continue;
+         var target = owner.getServer().getPlayerManager().getPlayer(row.member().id());
+         if (target == null || !ManagedEmployees.mayDirect(owner, officer, target, actorRole, row.member().role(), BotOccupation.Delegation.MILITARY_DUTY)) continue;
+         var stamp = SocietyBotsMod.ordinaryStamp(target);
+         var contract = StaffEconomy.read(owner).signed().get(target.getUuid()).contract();
+         if (SocietyBotsMod.requestMilitaryDuty(target.getUuid(), site, response -> owner.getServer().execute(() -> {
+            var current = StaffEconomy.read(owner).signed().get(target.getUuid());
+            var currentLeader = ManagedEmployees.leader(owner, officer.getUuid());
+            if (!ManagedEmployees.configuredSite(owner, officer.getUuid(), site, pin)
+                  || !"accept".equals(response) || current == null || !contract.equals(current.contract()) || currentLeader == null
+                  || !stamp.equals(SocietyBotsMod.ordinaryStamp(target))
+                  || !ManagedEmployees.mayDirect(owner, officer, target, currentLeader, current.role(), BotOccupation.Delegation.MILITARY_DUTY)) return;
+            try {
+               if (!pin.equals(WorkSites.get(owner, WorkSites.Kind.HOSTILE_SITE, site))) return;
+            } catch (java.io.IOException unavailable) { return; }
+            var patrol = new Patrol(owner, target, stamp, order, pin, site, UUID.randomUUID().toString().substring(0, 8), new Report());
+            if (!authority(patrol)) return;
+            if (patrol.cavalry) {
+               patrol.mount = CavalryStable.mountForDuty(target);
+               if (patrol.mount == null) return;
+               ProfessionTrace.step(target, BotOccupation.Profession.CAVALRY, "MOUNT");
+            }
+            patrol.marchChosen = true;
+            ResidentBreaks.interrupt(owner.getServer(), target.getUuid());
+            LIVE.computeIfAbsent(owner.getServer(), s -> new HashMap<>()).put(target.getUuid(), patrol);
+            patrol.record("已接受托管军官召集，前往登记据点观察并驻守。");
+            ManagedEmployees.log(officer, "GUARD_ASSIGNED", 1);
+         }))) offered++;
+      }
+      ManagedEmployees.log(officer, "MUSTER", offered);
    }
 
    private static List<StaffTables.Row> squadCandidates(MilitaryWork.Patrol var0) {

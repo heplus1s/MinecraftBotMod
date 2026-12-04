@@ -173,6 +173,12 @@ final class ConstructionWork {
       }
    }
 
+   static boolean stopEmployee(ServerPlayerEntity owner, UUID id) {
+      var live = ACTIVE.get(owner.getServer()); var build = live == null ? null : live.get(id);
+      if (build == null || build.owner != owner || build.done) return false;
+      finish(build, "已取消，保留实际已放置的方块。"); return true;
+   }
+
    static boolean cancel(ServerPlayerEntity var0, String var1) {
       Map<UUID, ConstructionWork.Build> var2 = ACTIVE.get(var0.getServer());
       if (var2 == null) {

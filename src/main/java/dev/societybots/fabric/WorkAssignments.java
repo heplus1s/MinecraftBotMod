@@ -140,6 +140,11 @@ final class WorkAssignments {
                 .map(w->"["+w.group().code()+"] "+w.bot.getName().getString()+" · "+
                         w.order.delivered+"/"+w.group().draft().quota()+(w.group().depot()==null?" 已保留 · ":" 已入库 · ")+w.fact).limit(24).toList();
     }
+    static boolean stopEmployee(ServerPlayerEntity owner,UUID id) {
+        var live=LIVE.get(owner.getServer()); var w=live==null?null:live.get(id);
+        if(w==null || w.group().owner()!=owner) return false;
+        w.record("发起人取消了工单。"); w.stop(); live.remove(id,w); return true;
+    }
     static boolean cancel(ServerPlayerEntity owner,String code) {
         var workers=LIVE.get(owner.getServer());
         if(workers==null) return false;

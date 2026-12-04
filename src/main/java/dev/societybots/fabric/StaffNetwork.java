@@ -229,6 +229,7 @@ final class StaffNetwork {
 
    static void install() {
       installJobs();
+      EmployeeNetwork.install();
       StaffDetailsNetwork.install();
       installDiplomacy();
       installTitles();

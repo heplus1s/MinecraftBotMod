@@ -65,6 +65,12 @@ final class ProfessionRoutine {
         ServerLifecycleEvents.SERVER_STOPPING.register(STATES::remove);
         ServerTickEvents.END_SERVER_TICK.register(ProfessionRoutine::tick);
     }
+    static boolean pauseEmployee(ServerPlayerEntity owner,UUID id) {
+        var state=STATES.get(owner.getServer()); var prior=state==null?null:state.rows.get(id);
+        if(prior==null) return true;
+        if(!prior.owner().equals(owner.getUuid())) return false;
+        return store(owner.getServer(),state,prior.enabled(false));
+    }
     static boolean handle(ServerPlayerEntity owner,String raw) {
         if(!LiveHiring.human(owner) || !owner.getServer().isOnThread() || raw==null || raw.length()>256) return false;
         String text=raw.strip();

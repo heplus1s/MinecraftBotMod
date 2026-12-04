@@ -85,6 +85,11 @@ public final class LightUnitEntity extends VillagerEntity {
    private boolean fetchSeed;
    private final dev.societybots.core.WorkProgress seedPreparation = new dev.societybots.core.WorkProgress();
    private boolean standbyApproached;
+   private BlockPos idleGoal;
+   private int nextIdle;
+   private int interactionUntil;
+   private LightIdleActivity.Activity lastIdle;
+   private boolean idleSupplyFailed;
    private net.minecraft.util.math.Vec3d observationStart;
    private boolean escorting;
    private boolean combatPath;
@@ -236,6 +241,8 @@ public final class LightUnitEntity extends VillagerEntity {
       if (!var1.contract().equals(this.boundContract) || var2 != this.campaign) {
          LightUnitRecord.Status var3 = this.campaign;
          this.boundContract = var1.contract();
+         this.idleSupplyFailed = false;
+         this.lastIdle = null;
          this.haulOrderer = null;
          this.campaign = var2;
          this.kind = WorkerWork.Kind.IDLE;
@@ -365,6 +372,8 @@ public final class LightUnitEntity extends VillagerEntity {
          if (player.isSpectator()) {
             return ActionResult.PASS;
          } else {
+            this.interactionUntil = this.age + 100;
+            if (this.idleGoal != null) { this.stopWalking(); this.idleGoal = null; }
             long now = this.getWorld().getTime();
             this.interactions.entrySet().removeIf(entry -> entry.getValue() != now);
             if (this.interactions.put(player.getUuid(), now) != null) return ActionResult.CONSUME;
@@ -1094,22 +1103,19 @@ public final class LightUnitEntity extends VillagerEntity {
                || !TerritoryTransferCleanup.invalidatedBinding(var1, var2, point, this.territoryBindingEpoch))
                && (var4 == null ? var3.test(point) : this.haulPermit(var1, var4, point));
       this.resting = WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting);
-      if (this.resting) {
+      if (this.kind == WorkerWork.Kind.IDLE) {
+         if (!this.resting && (this.state == WorkerWork.State.HURT || this.state == WorkerWork.State.WORKING
+               || this.state == WorkerWork.State.TRADING || this.state == WorkerWork.State.ARCADE
+               || this.state == WorkerWork.State.SETTLING))
+            this.state = this.idleSupplyFailed ? WorkerWork.State.SUPPLY_FAILED : WorkerWork.State.IDLE;
+         this.idleStep(var1, var2, var3);
+      } else if (this.resting) {
          this.state = WorkerWork.State.HURT;
          if (this.camp != null && var3.test(this.camp) && this.nearOrWalk(var1, this.camp) && this.hunger >= 12) {
             this.heal(1.0F);
             this.spend();
          } else if (this.camp == null || !var3.test(this.camp)) {
             this.pause(WorkerWork.State.NO_ACCESS);
-         }
-      } else if (this.kind == WorkerWork.Kind.IDLE) {
-         if (this.state != WorkerWork.State.SUPPLY_FAILED) this.state = WorkerWork.State.IDLE;
-         if (this.camp == null) this.camp = this.getBlockPos().toImmutable();
-         if (!var3.test(this.camp) || !this.loadedCorridor(var1, this.camp, 26.0)) this.stopWalking();
-         else if (this.near(this.camp)) this.stopWalking();
-         else if (!this.standbyApproached) {
-            this.nearOrWalk(var1, this.camp);
-            this.standbyApproached = this.pathGoal != null;
          }
       } else if (!WorkerLand.loaded(var1, this.source) || !WorkerLand.loaded(var1, this.target)) {
          this.pause(WorkerWork.State.UNAVAILABLE);
@@ -1143,6 +1149,82 @@ public final class LightUnitEntity extends VillagerEntity {
       } else {
          this.pause(WorkerWork.State.NO_ACCESS);
       }
+   }
+
+   private void idleStep(ServerWorld world, UUID owner, Predicate<BlockPos> permit) {
+      if (this.camp == null) this.camp = this.getBlockPos().toImmutable();
+      var unit = LightUnitEconomy.unit(world.getServer(), this.unitId());
+      boolean wageDue = unit == null || unit.retry() > 0 || unit.due(world.getServer().getOverworld().getTime());
+      boolean approaching = !this.near(this.camp) && !this.standbyApproached;
+      var activity = LightIdleActivity.choose(new LightIdleActivity.Context(
+         unit != null && owner != null && unit.kind() == LightUnitLedger.Kind.WORKER,
+         this.campaign, this.kind, this.idleSupplyFailed ? WorkerWork.State.SUPPLY_FAILED : this.state, this.hunger, this.getHealth(), this.getMaxHealth(), this.resting,
+         unit == null || unit.listed() || unit.sale() != null || unit.campaign().departingTo() != null,
+         wageDue, this.busyCargo() || this.age < this.interactionUntil, approaching));
+      if (activity != this.lastIdle) {
+         org.slf4j.LoggerFactory.getLogger("societybots.observation").info(
+            "SB_LIGHT_IDLE unit={} activity={} state={}", this.unitId(), activity, this.state);
+         this.lastIdle = activity;
+      }
+      if (activity != LightIdleActivity.Activity.WANDER && this.idleGoal != null) {
+         this.stopWalking(); this.idleGoal = null;
+      }
+      if (activity == LightIdleActivity.Activity.REST) {
+         this.state = WorkerWork.State.HURT;
+         if (permit.test(this.camp) && this.nearOrWalk(world, this.camp) && this.hunger >= 12) {
+            this.heal(1.0F); this.spend();
+         } else if (!permit.test(this.camp)) this.pause(WorkerWork.State.NO_ACCESS);
+         return;
+      }
+      if (activity == LightIdleActivity.Activity.EAT) {
+         if (this.food != null && permit.test(this.food) && this.nearOrWalk(world, this.food)) {
+            ItemStack meal = LightWork.take(world, this.food, permit, ItemStack::isFood, 1);
+            if (!meal.isEmpty()) { this.addFood(meal); this.eatPacked(); }
+         }
+         if (this.hunger < WorkerWork.STOP_BELOW) {
+            if (this.food == null || !permit.test(this.food) || this.near(this.food)) this.stopWalking();
+            if (this.state != WorkerWork.State.SUPPLY_FAILED) this.state = WorkerWork.State.NO_FOOD;
+         } else if (this.state == WorkerWork.State.NO_FOOD) this.state = WorkerWork.State.IDLE;
+         return;
+      }
+      if (activity == LightIdleActivity.Activity.HOLD) {
+         if (this.idleSupplyFailed || this.state == WorkerWork.State.SUPPLY_FAILED || wageDue || this.age < this.interactionUntil || this.busyCargo()) {
+            this.stopWalking(); return;
+         }
+         if (approaching && permit.test(this.camp) && this.loadedCorridor(world, this.camp, 26.0)) {
+            this.nearOrWalk(world, this.camp);
+            this.standbyApproached = this.pathGoal != null;
+         }
+         return;
+      }
+      if (activity != LightIdleActivity.Activity.WANDER) return;
+      this.standbyApproached = true; // Never recreate the one-time standby approach after idle movement.
+      if (this.idleGoal != null) {
+         Path path = this.getNavigation().getCurrentPath();
+         if (path == null || path.isFinished() || !this.idlePathAllowed(world, path, permit)) {
+            this.stopWalking(); this.idleGoal = null;
+         }
+         return;
+      }
+      if (this.age < this.nextIdle || !this.getNavigation().isIdle()) return;
+      this.nextIdle = this.age + 160 + this.random.nextInt(81);
+      BlockPos goal = this.camp.add(this.random.nextInt(9) - 4, 0, this.random.nextInt(9) - 4);
+      if (this.near(goal) || !WorkerLand.loaded(world, goal) || !LightUnitPopulation.safeGround(world, goal)
+            || !permit.test(goal) || !this.loadedCorridor(world, goal, 12) || !WorkerLand.pathBudget(world)) return;
+      Path path = this.getNavigation().findPathTo(goal, 0);
+      if (path == null || !path.reachesTarget() || !this.idlePathAllowed(world, path, permit)) return;
+      this.idleGoal = goal; this.pathGoal = goal;
+      this.getNavigation().startMovingAlong(path, 0.65);
+   }
+
+   private boolean idlePathAllowed(ServerWorld world, Path path, Predicate<BlockPos> permit) {
+      for (int i = path.getCurrentNodeIndex(); i < path.getLength(); i++) {
+         BlockPos p = path.getNodePos(i);
+         if (!p.isWithinDistance(this.camp, 6) || !WorkerLand.loaded(world, p)
+               || !WorkerLand.loaded(world, p.up()) || !permit.test(p)
+               || !LightUnitPopulation.safeGround(world, p)) return false;
+      }
+      return true;
    }
 
    private void farm(ServerWorld var1, Predicate<BlockPos> var2) {
@@ -1265,6 +1347,7 @@ public final class LightUnitEntity extends VillagerEntity {
       this.fetchSeed = false;
       this.seedPreparation.clear();
       this.kind = WorkerWork.Kind.IDLE;
+      this.idleSupplyFailed = true;
       this.camp = this.getBlockPos().toImmutable();
       this.standbyApproached = false;
       this.pause(WorkerWork.State.SUPPLY_FAILED);
@@ -1370,6 +1453,7 @@ public final class LightUnitEntity extends VillagerEntity {
       }
 
       this.pathGoal = null;
+      this.idleGoal = null;
    }
 
    private boolean near(BlockPos var1) {
@@ -1440,6 +1524,7 @@ public final class LightUnitEntity extends VillagerEntity {
          this.standbyApproached = false;
          if (var2 == WorkerWork.Kind.IDLE) {
             this.seedPreparation.clear();
+            this.idleSupplyFailed = false;
             this.fetchSeed = false;
             this.kind = var2;
             this.haulOrderer = null;
@@ -1486,6 +1571,7 @@ public final class LightUnitEntity extends VillagerEntity {
                   this.source = var3.toImmutable();
                   this.target = var4.toImmutable();
                   this.territoryBindingEpoch = TerritoryTransferCleanup.bindingEpoch(var1);
+                  this.idleSupplyFailed = false;
                   this.kind = var2;
                   this.haulOrderer = var7;
                   this.cell = 0;
@@ -1510,6 +1596,16 @@ public final class LightUnitEntity extends VillagerEntity {
       } else {
          return false;
       }
+   }
+
+   boolean recallToCamp(ServerWorld world) {
+      BlockPos home = this.camp;
+      if (home == null || !WorkerLand.loaded(world, home) || !WorkerLand.permits(world, this.unitId(), home)
+            || !this.loadedCorridor(world, home, 26) || !this.assignWork(world, WorkerWork.Kind.IDLE, null, null)) return false;
+      this.interactionUntil = this.age; this.nextIdle = this.age + 200;
+      this.nearOrWalk(world, home);
+      this.standbyApproached = this.pathGoal != null || this.near(home);
+      return true;
    }
 
    private boolean haulPermit(ServerWorld var1, UUID var2, BlockPos var3) {
@@ -1643,6 +1739,7 @@ public final class LightUnitEntity extends VillagerEntity {
       var2.putString("Campaign", this.campaign.name());
       var2.putBoolean("Carrying", this.carrying);
       var2.putString("Job", this.kind.name());
+      var2.putBoolean("IdleSupplyFailed", this.idleSupplyFailed);
       var2.putInt("Food", this.hunger);
       var2.putInt("Effort", this.effort);
       var2.putInt("Cell", this.cell);
@@ -1680,6 +1777,8 @@ public final class LightUnitEntity extends VillagerEntity {
          this.kind = WorkerWork.Kind.IDLE;
       }
 
+      this.idleSupplyFailed = nbt.getBoolean("IdleSupplyFailed");
+      if (this.idleSupplyFailed && this.kind == WorkerWork.Kind.IDLE) this.state = WorkerWork.State.SUPPLY_FAILED;
       this.hunger = nbt.contains("Food", 3) ? Math.max(0, Math.min(20, nbt.getInt("Food"))) : 20;
       this.effort = Math.max(0, Math.min(7, nbt.getInt("Effort")));
       this.cell = Math.floorMod(nbt.getInt("Cell"), 9);
