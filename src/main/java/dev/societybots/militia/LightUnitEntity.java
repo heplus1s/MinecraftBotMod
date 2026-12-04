@@ -85,6 +85,7 @@ public final class LightUnitEntity extends VillagerEntity {
    private boolean fetchSeed;
    private final dev.societybots.core.WorkProgress seedPreparation = new dev.societybots.core.WorkProgress();
    private boolean standbyApproached;
+   private net.minecraft.util.math.Vec3d observationStart;
    private boolean escorting;
    private boolean combatPath;
 
@@ -496,7 +497,14 @@ public final class LightUnitEntity extends VillagerEntity {
          }
       }
 
+      if (this.observationStart == null) this.observationStart = this.getPos();
       super.tick();
+      if (!this.getWorld().isClient && this.age % 100 == 0) {
+         if (this.observationStart == null) this.observationStart = this.getPos();
+         dev.societybots.fabric.WorkObservation.arrival("light_worker", this.getNavigation().isIdle() ? "stopped" : "moving", this, this.observationStart, this.pathGoal != null ? this.pathGoal : (this.kind == WorkerWork.Kind.IDLE ? this.camp : (this.fetchSeed ? this.target : this.source)));
+         if (this.kind == WorkerWork.Kind.FARM || this.fetchSeed || this.state == WorkerWork.State.SUPPLY_FAILED)
+            this.observeSupply(this.fetchSeed ? "in_progress" : (this.state == WorkerWork.State.SUPPLY_FAILED ? "SUPPLY_FAILED" : "not_started"));
+      }
       World var6;
       if ((var6 = this.getWorld()) instanceof ServerWorld) {
          ServerWorld var5 = (ServerWorld)var6;
@@ -1200,6 +1208,7 @@ public final class LightUnitEntity extends VillagerEntity {
    private boolean seedTrip(ServerWorld var1, Predicate<BlockPos> var2) {
       this.seedPreparation.begin(var1.getTime());
       if (this.seedPreparation.expired(var1.getTime()) || !LightWork.containerAvailable(var1, this.target, var2)) {
+         this.observeSupply(this.seedPreparation.expired(var1.getTime()) ? "timeout" : "missing_chest_or_access");
          this.giveUpSeeds();
          return false;
       }
@@ -1208,6 +1217,7 @@ public final class LightUnitEntity extends VillagerEntity {
       } else {
          ItemStack var3 = LightWork.take(var1, this.target, var2, var0 -> var0.isOf(Items.WHEAT_SEEDS), 8);
          if (var3.isEmpty()) {
+            this.observeSupply("missing_items");
             this.giveUpSeeds();
             return false;
          }
@@ -1216,9 +1226,15 @@ public final class LightUnitEntity extends VillagerEntity {
             this.cargo.setStack(0, var3);
          }
 
+         this.observeSupply("success");
          this.seedPreparation.clear();
          return true;
       }
+   }
+
+   private void observeSupply(String status) {
+      dev.societybots.fabric.WorkObservation.supply(this, "light_seed", status, this.seedPreparation,
+         "kind=" + this.kind + ";state=" + this.state + ";fetch_seed=" + this.fetchSeed + ";chest=" + this.target + ";source=" + this.source + ";navigation_idle=" + this.getNavigation().isIdle());
    }
 
    private void giveUpSeeds() {

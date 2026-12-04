@@ -5,6 +5,7 @@ public final class WorkProgress {
     public static final long PREPARATION_TICKS = 1200L;
     private long lastProgress = -1;
     public void begin(long now) { if (lastProgress < 0) lastProgress = now; }
+    public long age(long now) { return lastProgress < 0 ? -1 : now - lastProgress; }
     public void clear() { lastProgress = -1; }
     public void progress(long now) { lastProgress = now; }
     public boolean expired(long now) { return lastProgress >= 0 && (now < lastProgress || now - lastProgress >= PREPARATION_TICKS); }

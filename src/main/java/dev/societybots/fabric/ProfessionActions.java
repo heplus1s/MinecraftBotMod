@@ -864,7 +864,9 @@ final class ProfessionActions {
       ServerPlayerEntity var2 = var1.bot();
       ServerWorld var3 = var1.world();
       long var4 = var3.getTime();
+      if (var4 % 100 == 0) WorkObservation.supply(var2, "profession", var0.preparation.age(var4) < 0 ? "not_started" : "in_progress", var0.preparation, "waiting=" + var0.waiting + ";resting=" + var0.resting + ";last=" + var0.last);
       if (var0.preparation.expired(var4) && !var0.logistics() && !var0.casting) {
+         WorkObservation.supply(var2, "profession", "timeout", var0.preparation, var0.last);
          return finish(var0, "准备物资超时：检查材料箱、库存、背包空位及路线；已取物品保留在背包。" + var0.last);
       } else if (var0.done() >= var1.quantity()) {
          return finish(var0, "已完成");
@@ -1021,6 +1023,7 @@ final class ProfessionActions {
             var0.casting = true;
             record(var0, "已抛出真实鱼竿，等鱼咬钩");
          } else if (var5 && var1.preparation()) {
+            WorkObservation.supply(var4, "profession", "success", var0.preparation, var1.label());
             var0.failed = 0;
             record(var0, var1.label() + "，继续原工单");
          } else {

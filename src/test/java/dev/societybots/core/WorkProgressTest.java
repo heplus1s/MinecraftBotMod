@@ -15,7 +15,10 @@ public final class WorkProgressTest {
         check(!WorkProgress.arrived(Integer.MIN_VALUE,0,0,Integer.MAX_VALUE,0,0), "coordinate overflow");
         var prep = new WorkProgress();
         check(!prep.expired(999999), "ordinary idle work has no supply timer");
+        check(prep.age(100) == -1, "unstarted preparation is observable");
+        check(WorkProgress.PREPARATION_TICKS == 1200L, "existing preparation budget");
         prep.begin(100);
+        check(prep.age(125) == 25, "preparation age is observable");
         prep.begin(1000);
         check(!prep.expired(1299), "allow bounded preparation");
         check(prep.expired(1300), "missing box, stock, path or space cannot wait forever");
@@ -24,6 +27,7 @@ public final class WorkProgressTest {
         check(!prep.expired(1400), "productive step resets timer");
         check(prep.expired(1399), "clock rollback fails closed");
         prep.clear();
+        check(prep.age(1500) == -1, "cleared preparation is observable");
         check(!prep.expired(999999), "completed work leaves preparation");
         var bot=UUID.randomUUID(); var owner=UUID.randomUUID();
         var terms=new Employment.Terms(BigDecimal.ONE,WagePricing.SERVER_MONTH_TICKS,3);

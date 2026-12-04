@@ -17,8 +17,10 @@ final class HiredStandby {
     private static final class Stand {
         final ServerPlayerEntity bot;
         WorkWalk walk;
-        Stand(ServerPlayerEntity bot) { this.bot = bot; }
-        void stop() { if (walk != null) walk.stop(); walk = null; }
+        final net.minecraft.util.math.Vec3d start;
+        net.minecraft.util.math.BlockPos target;
+        Stand(ServerPlayerEntity bot) { this.bot = bot; this.start = bot.getPos(); }
+        void stop() { if (walk != null) { WorkObservation.arrival("hired_standby", "stopped", bot, start, target); walk.stop(); } walk = null; }
     }
     private HiredStandby() {}
     static void install() {
@@ -32,7 +34,14 @@ final class HiredStandby {
                 var stand = entry.getValue();
                 if (server.getPlayerManager().getPlayer(entry.getKey()) != stand.bot) { stand.stop(); return true; }
                 if (busy(stand.bot)) stand.stop();
-                else if (stand.walk != null && stand.walk.tick() != WorkWalk.Result.MOVING) stand.stop();
+                else if (stand.walk != null) {
+                    var result = stand.walk.tick();
+                    if (result != WorkWalk.Result.MOVING) {
+                        WorkObservation.arrival("hired_standby", result.name(), stand.bot, stand.start, stand.target);
+                        stand.stop();
+                    }
+                }
+                if (server.getTicks() % 100 == 0) WorkObservation.arrival("hired_standby", stand.walk == null ? "stopped" : "moving", stand.bot, stand.start, stand.target);
                 return false;
             });
             if (server.getTicks() % 20 != 0) return;
@@ -52,9 +61,13 @@ final class HiredStandby {
                     ResidentBreaks.interrupt(server, bot.getUuid());
                     CarpetMotion.open(bot).ifPresent(CarpetMotion::stop);
                     var owner = server.getPlayerManager().getPlayer(employment.employer());
+                    org.slf4j.LoggerFactory.getLogger("societybots.observation").info("SB_STANDBY bot={} owner={} owner_position={} same_world={}", bot.getName().getString(), employment.employer(), owner == null ? "offline" : WorkObservation.pos(owner.getPos()), owner != null && owner.getServerWorld() == bot.getServerWorld());
                     // One bounded approach per live session. An unreachable/offline employer means stay here.
-                    if (LiveHiring.human(owner) && owner.getServerWorld() == bot.getServerWorld())
-                        stand.walk = WorkWalk.toPoint(bot, owner.getBlockPos()).orElse(null);
+                    if (LiveHiring.human(owner) && owner.getServerWorld() == bot.getServerWorld()) {
+                        stand.target = owner.getBlockPos().toImmutable();
+                        stand.walk = WorkWalk.toPoint(bot, stand.target).orElse(null);
+                        WorkObservation.arrival("hired_standby", stand.walk == null ? "unavailable" : "started", bot, stand.start, stand.target);
+                    }
                 }
             } catch (IOException | IllegalArgumentException unavailable) {
                 stands.values().forEach(Stand::stop);

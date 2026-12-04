@@ -26,6 +26,7 @@ import net.minecraft.world.RaycastContext.ShapeType;
 
 final class WorkWalk {
    private final ServerPlayerEntity bot;
+   private final Vec3d observationStart;
    private final ServerWorld world;
    private final BlockPos target;
    private final HorseEntity horse;
@@ -51,6 +52,7 @@ final class WorkWalk {
 
    private WorkWalk(ServerPlayerEntity var1, BlockPos var2, CarpetMotion var3, Set<Routes.Pos> var4, boolean var5, HorseEntity var6, Vec3d var7, Direction var8) {
       this.bot = var1;
+      this.observationStart = var1.getPos();
       this.world = var1.getServerWorld();
       this.target = var2.toImmutable();
       this.motion = var3;
@@ -225,6 +227,13 @@ final class WorkWalk {
    }
 
    WorkWalk.Result tick() {
+      Result result = tickObserved();
+      if (result != Result.MOVING || this.world.getTime() % 100 == 0)
+         WorkObservation.arrival(this.point ? "work_point" : "work_interaction", result.name(), this.bot, this.observationStart, this.target);
+      return result;
+   }
+
+   private WorkWalk.Result tickObserved() {
       long var1 = this.world.getTime();
       if (!SocietyBotsMod.isRegisteredOrdinary(this.bot)
          || this.bot.getServerWorld() != this.world
