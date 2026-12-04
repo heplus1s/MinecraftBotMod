@@ -1,7 +1,7 @@
 plugins {
     id 'fabric-loom' version '1.6.12'
 }
-version = '0.1.7-live-fixes.3'
+version = '0.1.7-live-fixes.4'
 group = 'dev.societybots'
 base { archivesName = 'societybots' }
 repositories { maven { url = 'https://maven.fabricmc.net/' }; mavenCentral() }

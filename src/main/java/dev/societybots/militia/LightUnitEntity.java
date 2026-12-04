@@ -499,11 +499,16 @@ public final class LightUnitEntity extends VillagerEntity {
 
       if (this.observationStart == null) this.observationStart = this.getPos();
       super.tick();
+      if (this.getWorld() instanceof ServerWorld world && this.kind == WorkerWork.Kind.FARM
+            && this.seedPreparation.expired(world.getTime())) {
+         this.observeSupply("timeout");
+         this.giveUpSeeds();
+      }
       if (!this.getWorld().isClient && this.age % 100 == 0) {
          if (this.observationStart == null) this.observationStart = this.getPos();
          dev.societybots.fabric.WorkObservation.arrival("light_worker", this.getNavigation().isIdle() ? "stopped" : "moving", this, this.observationStart, this.pathGoal != null ? this.pathGoal : (this.kind == WorkerWork.Kind.IDLE ? this.camp : (this.fetchSeed ? this.target : this.source)));
          if (this.kind == WorkerWork.Kind.FARM || this.fetchSeed || this.state == WorkerWork.State.SUPPLY_FAILED)
-            this.observeSupply(this.fetchSeed ? "in_progress" : (this.state == WorkerWork.State.SUPPLY_FAILED ? "SUPPLY_FAILED" : "not_started"));
+            this.observeSupply(this.seedPreparation.age(this.getWorld().getTime()) >= 0 ? "in_progress" : (this.state == WorkerWork.State.SUPPLY_FAILED ? "SUPPLY_FAILED" : "ready"));
       }
       World var6;
       if ((var6 = this.getWorld()) instanceof ServerWorld) {
@@ -1141,6 +1146,8 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private void farm(ServerWorld var1, Predicate<BlockPos> var2) {
+      // Also bound subsequent approaches and refill trips after productive work.
+      this.seedPreparation.begin(var1.getTime());
       if (this.busyCargo()) {
          this.deliver(var1, var2);
       } else {
@@ -1156,12 +1163,15 @@ public final class LightUnitEntity extends VillagerEntity {
             }
          }
 
-         BlockPos var3 = this.source.add(this.cell % 3 - 1, 0, this.cell / 3 - 1);
+         // Recorded points may be soil blocks or crop/standing cells. Resolve each column.
+         BlockPos var3 = LightWork.cropCell(var1, this.source.add(this.cell % 3 - 1, 0, this.cell / 3 - 1), var2);
          LightWork.Crop var4 = LightWork.crop(var1, var3, var2);
          if (var4 == LightWork.Crop.UNAVAILABLE) {
             this.cell = (this.cell + 1) % 9;
             this.pause(WorkerWork.State.NO_ACCESS);
          } else if (var4 == LightWork.Crop.OTHER) {
+            // Even a plot with no actionable crop must approach its recorded work point.
+            if (this.nearOrWalk(var1, this.source) && !this.seedStack().isEmpty()) this.seedPreparation.clear();
             this.cell = (this.cell + 1) % 9;
          } else if (this.nearOrWalk(var1, var3)) {
             if (var4 == LightWork.Crop.MATURE_WHEAT) {
@@ -1191,12 +1201,17 @@ public final class LightUnitEntity extends VillagerEntity {
             }
 
             ItemStack var9 = this.seedStack();
-            if (!var9.isEmpty() && LightWork.sowWheat(var1, var3, var2, var9)) {
+            boolean sowed = !var9.isEmpty() && LightWork.sowWheat(var1, var3, var2, var9);
+            if (sowed) {
                this.supplies.markDirty();
                this.spend();
             }
 
-            if (var4 == LightWork.Crop.EMPTY_FARMLAND && var9.isEmpty()) {
+            if (sowed || !var9.isEmpty() || var4 == LightWork.Crop.MATURE_WHEAT) {
+               this.observeSupply("ready");
+               this.seedPreparation.clear();
+            }
+            if (!sowed && var4 == LightWork.Crop.EMPTY_FARMLAND && var9.isEmpty()) {
                this.fetchSeed = true;
             } else {
                this.cell = (this.cell + 1) % 9;
@@ -1227,7 +1242,7 @@ public final class LightUnitEntity extends VillagerEntity {
          }
 
          this.observeSupply("success");
-         this.seedPreparation.clear();
+         // Keep the same budget until we return to a work cell with supplies.
          return true;
       }
    }
@@ -1238,6 +1253,15 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private void giveUpSeeds() {
+      String message = WorkerWork.State.SUPPLY_FAILED.line();
+      org.slf4j.LoggerFactory.getLogger("societybots.observation").warn(
+         "SB_SUPPLY source=light_seed status=SUPPLY_FAILED uuid={} message={}", this.getUuid(), message);
+      if (this.getServer() != null) {
+         LightUnitLedger.Unit unit = LightUnitEconomy.unit(this.getServer(), this.unitId());
+         ServerPlayerEntity owner = unit == null || unit.owner() == null ? null
+            : this.getServer().getPlayerManager().getPlayer(unit.owner());
+         if (owner != null) owner.sendMessage(Text.literal(message), false);
+      }
       this.fetchSeed = false;
       this.seedPreparation.clear();
       this.kind = WorkerWork.Kind.IDLE;
@@ -1371,7 +1395,9 @@ public final class LightUnitEntity extends VillagerEntity {
           {
             this.nextPath = this.age + 60;
             this.pathGoal = var2;
-            Path var5 = this.getNavigation().findPathTo(var2, 1);
+            // Farm endpoints must satisfy the same +/-1 cube as near(), even at soil height.
+            Path var5 = this.kind == WorkerWork.Kind.FARM
+               ? this.farmApproachPath(var1, var2, var3) : this.getNavigation().findPathTo(var2, 1);
             if (var5 != null) {
                this.getNavigation().startMovingAlong(var5, 1.0);
             }
@@ -1379,6 +1405,23 @@ public final class LightUnitEntity extends VillagerEntity {
 
          return false;
       }
+   }
+
+   private Path farmApproachPath(ServerWorld world, BlockPos goal, double range) {
+      java.util.Set<BlockPos> stands = new java.util.HashSet<>();
+      for (BlockPos p : BlockPos.iterate(goal.add(-1, -1, -1), goal.add(1, 1, 1))) {
+         if (this.loadedCorridor(world, p, range) && WorkerLand.loaded(world, p)
+               && WorkerLand.loaded(world, p.up()) && WorkerLand.permits(world, this.unitId(), p)
+               && world.getBlockState(p).getCollisionShape(world, p).isEmpty()
+               && world.getBlockState(p.up()).getCollisionShape(world, p.up()).isEmpty()) {
+            stands.add(p.toImmutable());
+         }
+      }
+      Path path = stands.isEmpty() ? null : this.getNavigation().findPathTo(stands, 0);
+      if (path == null || path.getEnd() == null) return null;
+      var end = path.getEnd();
+      return dev.societybots.core.WorkProgress.arrived(end.x, end.y, end.z, goal.getX(), goal.getY(), goal.getZ())
+         ? path : null;
    }
 
    boolean assignWork(ServerWorld var1, WorkerWork.Kind var2, BlockPos var3, BlockPos var4) {
@@ -1394,9 +1437,10 @@ public final class LightUnitEntity extends VillagerEntity {
          && !this.busyCargo()
          && !BlueprintProjects.crewAssigned(var1, this.unitId())) {
          this.refreshContract(var6);
-         this.seedPreparation.clear();
          this.standbyApproached = false;
          if (var2 == WorkerWork.Kind.IDLE) {
+            this.seedPreparation.clear();
+            this.fetchSeed = false;
             this.kind = var2;
             this.haulOrderer = null;
             this.source = null;
@@ -1446,6 +1490,13 @@ public final class LightUnitEntity extends VillagerEntity {
                   this.haulOrderer = var7;
                   this.cell = 0;
                   this.fetchSeed = false;
+                  this.seedPreparation.clear();
+                  this.state = WorkerWork.State.WORKING;
+                  if (var2 == WorkerWork.Kind.FARM) {
+                     // Successful assignment precedes the acceptance acknowledgement.
+                     this.seedPreparation.begin(var1.getTime());
+                     this.observeSupply("in_progress");
+                  }
                   this.stopWalking();
                   this.repaint();
                   return true;
@@ -1638,6 +1689,8 @@ public final class LightUnitEntity extends VillagerEntity {
       this.source = readPos(nbt, "Source");
       this.target = readPos(nbt, "Destination");
       this.food = readPos(nbt, "RationBox");
+      this.seedPreparation.clear();
+      if (this.kind == WorkerWork.Kind.FARM) this.seedPreparation.begin(this.getWorld().getTime());
       this.supplies.readNbtList(nbt.getList("Supplies", 10));
       this.cargo.readNbtList(nbt.getList("Cargo", 10));
       this.repaint();

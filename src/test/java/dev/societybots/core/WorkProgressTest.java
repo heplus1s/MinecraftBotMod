@@ -29,6 +29,19 @@ public final class WorkProgressTest {
         prep.clear();
         check(prep.age(1500) == -1, "cleared preparation is observable");
         check(!prep.expired(999999), "completed work leaves preparation");
+        // Accept at tick 500: approach retries and a later seedTrip must share this deadline.
+        var accepted = new WorkProgress();
+        accepted.begin(500);
+        for (long tick = 520; tick < 1700; tick += 20) accepted.begin(tick);
+        check(accepted.age(1699) == 1199 && !accepted.expired(1699), "accept starts approach budget");
+        check(accepted.expired(1700), "expiry without ever entering seedTrip");
+        accepted.begin(1700);
+        check(accepted.expired(1700), "late seedTrip cannot extend accepted job deadline");
+        check(!WorkProgress.arrived(180,150,118,182,149,118), "live two-block stall is not arrival");
+        check(WorkProgress.arrived(181,150,118,182,149,118), "approach adjacent recorded start");
+        check(!WorkProgress.arrived(181,150,118,183,150,118), "start arrival alone is not crop arrival");
+        check(WorkProgress.arrived(182,150,118,183,149,118), "approach farmland recording");
+        check(WorkProgress.arrived(182,150,118,183,150,118), "approach resolved crop above farmland");
         var bot=UUID.randomUUID(); var owner=UUID.randomUUID();
         var terms=new Employment.Terms(BigDecimal.ONE,WagePricing.SERVER_MONTH_TICKS,3);
         var hire=Employment.waged(UUID.randomUUID(),bot,owner,terms,100);
