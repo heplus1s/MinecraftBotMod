@@ -524,7 +524,7 @@ public final class LightUnitEconomy {
                         || var1x.sale() != null && var1x.sale().botBuyer() && var0.getUuid().equals(var1x.sale().buyer())
                   )
                   .count();
-               if (var7 >= 4L) {
+               if (!dev.societybots.core.NobleRecruitment.belowCap(dev.societybots.fabric.LiveNobility.rank(var2, var0.getUuid()), var7)) {
                   return false;
                } else {
                   UUID var9 = personalPurchaseOperation(var4.id(), var4.contract(), var0.getUuid(), var5);

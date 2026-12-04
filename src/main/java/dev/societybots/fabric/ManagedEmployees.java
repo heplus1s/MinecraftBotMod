@@ -7,16 +7,48 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 
-/** Explicit owner-enabled runtime mode; never borrows WorkerControl's unowned mining policy. */
+/** Explicit owner-enabled persistent mode; never borrows WorkerControl's unowned mining policy. */
 final class ManagedEmployees {
-    private record Mode(UUID owner, UUID contract, BotOccupation.Profession profession, String site, WorkSites.Pin pin) {}
-    private static final Map<MinecraftServer, Map<UUID, Mode>> MODES = new WeakHashMap<>();
+    record Mode(UUID owner, UUID contract, BotOccupation.Profession profession, String site, WorkSites.Pin pin) {}
+    static final class State extends net.minecraft.world.PersistentState {
+        final Map<UUID, Mode> modes = new HashMap<>();
+        static State read(net.minecraft.nbt.NbtCompound nbt) {
+            State state = new State(); var rows = nbt.getList("affiliations", 10);
+            for (int i = 0; i < rows.size(); i++) try {
+                var row = rows.getCompound(i);
+                var profession = BotOccupation.Profession.valueOf(row.getString("profession"));
+                if (profession != BotOccupation.Profession.HOUSEHOLD_STEWARD && profession != BotOccupation.Profession.OFFICER) continue;
+                var pin = new WorkSites.Pin(kind(profession), row.getString("dimension"),
+                    net.minecraft.util.math.BlockPos.fromLong(row.getLong("position")), row.getInt("radius"));
+                state.modes.put(row.getUuid("actor"), new Mode(row.getUuid("owner"), row.getUuid("contract"), profession, row.getString("site"), pin));
+            } catch (RuntimeException invalid) {
+                org.slf4j.LoggerFactory.getLogger("SocietyBots").warn("SB_MANAGED_MODE invalid saved affiliation", invalid);
+            }
+            return state;
+        }
+        public net.minecraft.nbt.NbtCompound writeNbt(net.minecraft.nbt.NbtCompound nbt) {
+            var rows = new net.minecraft.nbt.NbtList();
+            modes.forEach((actor, mode) -> {
+                var row = new net.minecraft.nbt.NbtCompound();
+                row.putUuid("actor", actor); row.putUuid("owner", mode.owner()); row.putUuid("contract", mode.contract());
+                row.putString("profession", mode.profession().name()); row.putString("site", mode.site());
+                row.putString("dimension", mode.pin().dimension()); row.putLong("position", mode.pin().position().asLong());
+                row.putInt("radius", mode.pin().radius()); rows.add(row);
+            });
+            nbt.put("affiliations", rows); return nbt;
+        }
+    }
+    private static State state(MinecraftServer server) {
+        return server.getOverworld().getPersistentStateManager().getOrCreate(State::read, State::new, "societybots_managed_employees");
+    }
+    private static Map<UUID, Mode> modes(MinecraftServer server) { return state(server).modes; }
     private static final Map<MinecraftServer, Map<UUID, Long>> NEXT = new WeakHashMap<>();
     static void install() {
-        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { MODES.remove(s); NEXT.remove(s); });
+        ServerLifecycleEvents.SERVER_STARTED.register(s -> state(s));
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { NEXT.remove(s); });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (server.getTicks() % 100 != 0) return;
-            var modes = MODES.get(server); if (modes == null) return;
+            var modes = modes(server); if (modes == null) return;
             for (var entry : List.copyOf(modes.entrySet())) {
                 var owner = server.getPlayerManager().getPlayer(entry.getValue().owner());
                 var actor = server.getPlayerManager().getPlayer(entry.getKey());
@@ -24,7 +56,7 @@ final class ManagedEmployees {
                 var mode = entry.getValue(); var role = leader(owner, entry.getKey());
                 var signed = StaffEconomy.read(owner).signed().get(entry.getKey());
                 if (role == null || role.profession() != mode.profession() || signed == null || !signed.contract().equals(mode.contract())) {
-                    modes.remove(entry.getKey()); continue;
+                    modes.remove(entry.getKey()); state(server).markDirty(); continue;
                 }
                 if (!AdvancedPriorities.eligible(actor) || !ManagedMode.available(AdvancedPriorities.level(actor))
                         || owner.getServerWorld() != actor.getServerWorld()) continue;
@@ -58,26 +90,27 @@ final class ManagedEmployees {
         return null;
     }
     static boolean configure(ServerPlayerEntity owner, UUID id, boolean on, String site) {
-        if (!on) { var modes = MODES.get(owner.getServer()); if (modes != null) {
-            var m = modes.get(id); if (m != null && m.owner().equals(owner.getUuid())) modes.remove(id);
+        if (!on) { var modes = modes(owner.getServer()); if (modes != null) {
+            var m = modes.get(id); if (m != null && m.owner().equals(owner.getUuid())) { modes.remove(id); state(owner.getServer()).markDirty(); }
         } return true; }
         var role = leader(owner, id); if (role == null) return false;
         var signed = StaffEconomy.read(owner).signed().get(id); if (signed == null) return false;
         try {
             var pin = WorkSites.get(owner, kind(role.profession()), site);
             if (pin == null || !pin.in(owner.getServerWorld()) || !WorkWalk.loaded(owner.getServerWorld(), pin.position())) return false;
-            MODES.computeIfAbsent(owner.getServer(), s -> new HashMap<>()).put(id, new Mode(owner.getUuid(), signed.contract(), role.profession(), site, pin));
+            modes(owner.getServer()).put(id, new Mode(owner.getUuid(), signed.contract(), role.profession(), site, pin));
+            state(owner.getServer()).markDirty();
             NEXT.computeIfAbsent(owner.getServer(), s -> new HashMap<>()).remove(id);
             owner.sendMessage(Text.literal("托管已开启：管家复核家务、文书盘点；军官召集部属驻守。已有工单与自救优先。"), false);
             return true;
         } catch (java.io.IOException unavailable) { return false; }
     }
     static boolean configuredSite(ServerPlayerEntity owner, UUID id, String site, WorkSites.Pin pin) {
-        var modes = MODES.get(owner.getServer()); var mode = modes == null ? null : modes.get(id);
+        var modes = modes(owner.getServer()); var mode = modes == null ? null : modes.get(id);
         return mode != null && mode.owner().equals(owner.getUuid()) && mode.site().equals(site) && mode.pin().equals(pin);
     }
     static boolean enabled(ServerPlayerEntity owner, UUID id) {
-        var modes = MODES.get(owner.getServer()); var mode = modes == null ? null : modes.get(id);
+        var modes = modes(owner.getServer()); var mode = modes == null ? null : modes.get(id);
         if (mode == null || !mode.owner().equals(owner.getUuid()) || !LiveHiring.human(owner)) return false;
         var signed = StaffEconomy.read(owner).signed().get(id); var role = leader(owner, id);
         return signed != null && signed.contract().equals(mode.contract()) && role != null && role.profession() == mode.profession();

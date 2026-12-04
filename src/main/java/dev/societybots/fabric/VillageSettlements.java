@@ -253,7 +253,8 @@ public final class VillageSettlements extends PersistentState {
                                                 var44,
                                                 var2x -> mayBuild(var0, var5, var2x)
                                              );
-                                             if (!var22.stream().anyMatch(var2x -> !var0.getBlockState(var2x.pos()).isAir() || var6.homeTaken(var0, var2x.pos()))) {
+                                             if (!var22.stream().anyMatch(var2x -> !var0.getBlockState(var2x.pos()).isAir() || var6.homeTaken(var0, var2x.pos())
+                                                 || OldHomeSales.reserved(var0, var2x.pos()))) {
                                                 Predicate<BlockPos> var23 = var2x -> mayBuild(var0, var5, var2x);
                                                 Map<Item, Integer> var24 = BlueprintCatalog.materials(var22);
                                                 long var25 = var24.values().stream().mapToLong(Integer::longValue).sum();
@@ -1459,9 +1460,11 @@ public final class VillageSettlements extends PersistentState {
                                  .anyMatch(
                                     var2x -> !var0.getBlockState(var2x.pos()).isAir()
                                        || var6.homeTaken(var0, var2x.pos())
+                                       || OldHomeSales.reserved(var0, var2x.pos())
                                        || BlueprintProjects.reserved(var0, var2x.pos())
                                  )
                               && var0.getBlockState(var20.down()).isSolidBlock(var0, var20.down())) {
+                              if (var7 != null && var1.equals(var2) && var7.next >= var7.queue.size()) OldHomeSales.remember(var0, var1, var7.tier, var7.queue);
                               var7 = new VillageSettlements.Home(var2, var20, var18.id(), var16, 0, var22, TerritoryTransferCleanup.bindingEpoch(var0));
                               var6.homes.put(var1, var7);
                               var6.markDirty();
@@ -1508,6 +1511,7 @@ public final class VillageSettlements extends PersistentState {
 
                var1.homes.put(var2, new VillageSettlements.Home(var3, var7.origin, var7.template, var7.tier, var9, var7.queue, var7.territoryEpoch));
                var1.markDirty();
+               if (var9 >= var7.queue.size()) OldHomeSales.completed(var0, var2);
                return null;
             }
          } else {
@@ -1637,6 +1641,7 @@ public final class VillageSettlements extends PersistentState {
                      }
 
                      var6.homes.put(var1, new VillageSettlements.Home(var2, var7.origin, var7.template, var7.tier, var7.next + 1, var7.queue, var7.territoryEpoch));
+                     if (var7.next + 1 >= var7.queue.size()) OldHomeSales.completed(var0, var1);
                      var6.markDirty();
                      return true;
                   }
@@ -1764,6 +1769,11 @@ public final class VillageSettlements extends PersistentState {
       }
 
       return var1;
+   }
+
+   static boolean currentHomeUsesChunk(ServerWorld world,UUID owner,int chunkX,int chunkZ) {
+      Home home=get(world).homes.get(owner);
+      return home!=null && home.queue.stream().anyMatch(c -> (c.pos().getX() >> 4) == chunkX && (c.pos().getZ() >> 4) == chunkZ);
    }
 
    static BlockPos settledHome(ServerWorld world, UUID owner) {

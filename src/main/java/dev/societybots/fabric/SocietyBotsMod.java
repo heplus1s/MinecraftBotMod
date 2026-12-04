@@ -106,6 +106,7 @@ public final class SocietyBotsMod implements ModInitializer {
    public void onInitialize() {
       BotLifecycle.install();
       BlueprintCatalog.install();
+      PackageSixCommands.install();
       WorkerNetwork.install();
       CavalryStable.install();
       LiveWork.install();

@@ -72,6 +72,11 @@ public final class BlueprintProjects extends PersistentState {
          say(var0, var1.getGameProfile().getName(), "仓库与工地料箱须是不同的、已加载且有权限的单箱或木桶，彼此距不超过 24 格。");
          return true;
       } else if (!ConstructionWork.busy(var8, var1.getUuid()) && !WorkAssignments.busy(var8, var1.getUuid()) && !LiveWork.busy(var8, var1.getUuid())) {
+         if (BlueprintCatalog.load().containsKey(var3)) {
+            try { direct(var0,var1,var2,var3,var4,var5,var6,java.math.BigInteger.valueOf(BlueprintCatalog.load().get(var3).blockCount()),"note"); }
+            catch (IllegalArgumentException refused) { say(var0,var1.getGameProfile().getName(),"未开工："+refused.getMessage()); }
+            return true;
+         }
          Map var9 = BlueprintCatalog.shortlist(BlueprintCatalog.load(), var3);
          Set var10 = PLANNING.computeIfAbsent(var8, var0x -> new HashSet<>());
          if (!var10.add(var1.getUuid())) {
@@ -112,6 +117,80 @@ public final class BlueprintProjects extends PersistentState {
          say(var0, var1.getGameProfile().getName(), "我有活儿在手，眼下接不了新工单。");
          return true;
       }
+   }
+
+
+   static void direct(ServerPlayerEntity owner,ServerPlayerEntity foreman,UUID contract,String template,BlockPos origin,BlockPos warehouse,BlockPos staging,java.math.BigInteger amount,String currency) {
+      if (!LiveHiring.human(owner) || owner.isSpectator() || !contract.equals(ConstructionWork.foremanContract(owner,foreman)) || amount.signum()<=0 || amount.bitLength()>63 || !currency.matches("[a-z0-9_]{1,32}")) throw new IllegalArgumentException("无有效工头合同或托管金额");
+      if (warehouse.equals(staging) || !warehouse.isWithinDistance(staging,24.0) || !origin.isWithinDistance(staging,24.0)) throw new IllegalArgumentException("仓库与工地料箱须不同且在24格范围内");
+      if (explicitBusy(owner.getServer(),foreman.getUuid())) throw new IllegalArgumentException("工头已有工单");
+      var world=owner.getServerWorld();
+      var catalog=BlueprintCatalog.load();
+      if(!catalog.containsKey(template)) throw new IllegalArgumentException("目录中没有该蓝图");
+      var cells=compile(catalog,List.of(new BlueprintCatalog.Module(template,0,0,0,0,"original")),origin,p->LandAuthority.mayDoExplicitWork(world,owner.getUuid(),p));
+      Project project=add(world,owner,foreman,contract,warehouse,staging,cells);
+      if(project.done.cardinality()>0) { get(world).projects.remove(project.id); get(world).markDirty(); throw new IllegalArgumentException("托管工地须为空，已有匹配方块未计价、未冻结"); }
+      project.hosted=true; project.amount=amount.toString(); project.currency=currency;
+      project.escrow="botmod:project:"+project.id;
+      project.expiresAtTick=world.getTime()+168000L;
+      if(project.crew.size()<2) { get(world).projects.remove(project.id); get(world).markDirty(); throw new IllegalArgumentException("至少需要两名同一归属的空闲轻量工人，未冻结托管款"); }
+      get(world).markDirty();
+      ContractCompanions.log(project.escrow,"PREPARING");
+   }
+   static void installHosting() {
+      ContractCompanions.install();
+      net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(server -> {
+         ContractCompanions.tick(server);
+         if(server.getTicks()%20!=0) return;
+         for(var world:server.getWorlds()) OldHomeSales.tick(world);
+         for(var world:server.getWorlds()) for(var project:List.copyOf(get(world).projects.values())) if(project.hosted) hostedTick(world,project);
+      });
+   }
+   static boolean activePermit(MinecraftServer server,String id) {
+      for(var world:server.getWorlds()) for(var p:get(world).projects.values()) if(p.hosted&&!p.cancelled&&!p.finished()&&world.getTime()<p.expiresAtTick&&!territoryRevoked(world,p)
+         && p.crew.keySet().stream().anyMatch(worker->permitId(p,worker).equals(id)) && liveHostedContract(world,p) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) return true;
+      return false;
+   }
+   private static boolean liveHostedContract(ServerWorld world,Project p) {
+      var owner=world.getServer().getPlayerManager().getPlayer(p.employer);
+      var foreman=world.getServer().getPlayerManager().getPlayer(p.foreman);
+      return owner!=null && foreman!=null && owner.getServerWorld()==world && foreman.getServerWorld()==world
+         && p.contract.equals(ConstructionWork.foremanContract(owner,foreman));
+   }
+   private static String permitId(Project p,UUID worker) { return p.escrow+":permit:"+worker; }
+   private static void hostedTick(ServerWorld world,Project p) {
+      if(p.finished() && !p.cancelled && "RELEASED".equals(p.hostState)) return;
+      if(territoryRevoked(world,p) || !p.finished() && world.getTime()>=p.expiresAtTick) p.cancelled=true;
+      var owner=world.getServer().getPlayerManager().getPlayer(p.employer); var foreman=world.getServer().getPlayerManager().getPlayer(p.foreman);
+      if(owner!=null && foreman!=null && !p.contract.equals(ConstructionWork.foremanContract(owner,foreman))) p.cancelled=true;
+      String state=ContractCompanions.escrow(p.escrow);
+      if(p.cancelled || p.finished()) {
+         boolean revoked=true;
+         for(var worker:p.crew.keySet()) revoked &= ContractCompanions.revoke(world.getServer(),permitId(p,worker),p.cancelled?"cancelled":"complete");
+         if(ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) {
+            ContractCompanions.finish(p.escrow,!p.cancelled,dev.societybots.core.ProjectSettlement.ratio(p.done.cardinality(),p.cells.size()));
+            state=ContractCompanions.escrow(p.escrow);
+         }
+         String outcome=p.cancelled?"SETTLED":"RELEASED";
+         if(revoked&&(outcome.equals(state)||p.cancelled&&"NONE".equals(state))) {
+            p.hostState=outcome;
+            if(p.cancelled) get(world).projects.remove(p.id);
+         } else p.hostState="SETTLEMENT_PENDING";
+      } else {
+         if("NONE".equals(state)) {
+            ContractCompanions.freeze(p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount),p.escrow);
+            state=ContractCompanions.escrow(p.escrow);
+         }
+         boolean granted=liveHostedContract(world,p) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount));
+         if(granted) {
+            BlockPos min=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow());
+            BlockPos max=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow());
+            for(var worker:p.crew.keySet()) granted &= ContractCompanions.grant(world,permitId(p,worker),p.employer,worker,min,max);
+         }
+         p.hostState=granted?"ACTIVE":"WAITING_ESCROW_OR_PERMIT";
+      }
+      get(world).markDirty();
+      if(!p.hostState.equals(p.loggedHostState)) { p.loggedHostState=p.hostState; ContractCompanions.log(p.escrow,p.hostState); }
    }
 
    static List<BlueprintCatalog.Module> parse(String response, Set<String> templates) {
@@ -267,7 +346,7 @@ public final class BlueprintProjects extends PersistentState {
       return LightWork.containerAvailable(var0, var2, var1) && LightWork.containerAvailable(var0, var3, var1);
    }
 
-   private static void add(
+   private static Project add(
       ServerWorld var0, ServerPlayerEntity var1, ServerPlayerEntity var2, UUID var3, BlockPos var4, BlockPos var5, List<BlueprintCatalog.Cell> var6
    ) {
       if (!boxes(var0, var1.getUuid(), var4, var5)) {
@@ -275,7 +354,7 @@ public final class BlueprintProjects extends PersistentState {
       } else {
          BlueprintProjects var7 = get(var0);
          if (var7.projects.size() >= 24) {
-            var7.projects.values().removeIf(BlueprintProjects.Project::finished);
+            var7.projects.values().removeIf(p -> p.finished() && (!p.hosted || "RELEASED".equals(p.hostState)));
          }
 
          if (var7.projects.size() < 24
@@ -328,6 +407,7 @@ public final class BlueprintProjects extends PersistentState {
                reportMaterials(var1, var8, "总需求", var15);
                reportMaterials(var1, var8, "当前缺口", var16);
                say(var1, var8, "工单 " + var9.id.toString().substring(0, 8) + "：按高度逐层施工，领地变动即停。");
+               return var9;
             }
          } else {
             throw new IllegalArgumentException("已有施工计划占用这个工头、仓库或地块");
@@ -379,7 +459,7 @@ public final class BlueprintProjects extends PersistentState {
          && VillageSettlements.ownedStore(var0, var5, var3)) {
          BlueprintProjects var6 = get(var0);
          if (var6.projects.size() >= 24) {
-            var6.projects.values().removeIf(var0x -> var0x.finished() && !var0x.autonomous);
+            var6.projects.values().removeIf(var0x -> var0x.finished() && !var0x.autonomous && (!var0x.hosted || "RELEASED".equals(var0x.hostState)));
          }
 
          if (var6.projects.size() >= 24
@@ -473,6 +553,7 @@ public final class BlueprintProjects extends PersistentState {
                && !TerritorialWorkInvalidation.contains(parcel, project.staging)
                && project.positions.keySet().stream().noneMatch(pos -> TerritorialWorkInvalidation.contains(parcel, pos))) return false;
          removed.add(entry.getKey());
+         if(project.hosted) { project.cancelled=true; project.hostState="CANCEL_PENDING"; project.leases.clear(); return false; }
          // Position ownership just changed: clear the old leases, never place or return their physical cargo.
          project.leases.clear();
          return true;
@@ -588,7 +669,8 @@ public final class BlueprintProjects extends PersistentState {
          return false;
       } else {
          BlueprintProjects.Project var4 = (BlueprintProjects.Project)var3.orElseThrow();
-         var2.projects.remove(var4.id);
+         if (var4.hosted) { var4.cancelled=true; var4.hostState="CANCEL_PENDING"; hostedTick(var0.getServerWorld(),var4); }
+         else var2.projects.remove(var4.id);
          var2.markDirty();
          say(var0, var4.name, "已撤下工单；已施工方块和工人手上的实物保留。");
          return true;
@@ -596,7 +678,7 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    private static boolean scope(ServerWorld var0, BlueprintProjects.Project var1) {
-      if (territoryRevoked(var0, var1)) return false;
+      if (var1.cancelled || var1.hosted && (!"ACTIVE".equals(var1.hostState) || !ContractCompanions.frozen(var1.escrow,var1.employer,var1.foreman,var1.currency,new java.math.BigInteger(var1.amount))) || territoryRevoked(var0, var1)) return false;
       if (var1.validatedTick != var0.getTime()) {
          var1.validatedTick = var0.getTime();
          MinecraftServer var2 = var0.getServer();
@@ -924,6 +1006,7 @@ public final class BlueprintProjects extends PersistentState {
                      && VillageSettlements.ownedStore(var0, var6.employer, var6.staging)
                      && VillageSettlements.constructionClear(var0, var6.employer, var3.pos())
             )) {
+            if (var6.hosted && !var3.deliver() && !ContractCompanions.allows(var0,var1.unitId(),var3.pos())) return false;
             if (var3.deliver()) {
                return var3.pos().equals(var6.staging) && LightWork.put(var0, var6.staging, var7, var4) > 0;
             } else if (var4.isOf(var3.item()) && var4.getCount() >= var3.count() && !var4.hasNbt()) {
@@ -940,8 +1023,8 @@ public final class BlueprintProjects extends PersistentState {
                         BlockPos var13 = partner(var10);
                         int var14 = var13 == null ? -1 : var6.positions.get(var13);
                         BlockState var15 = var14 < 0 ? null : var6.cells.get(var14).state();
-                        if (var13 == null
-                           || usable(var0, var13, var15) && (!var6.autonomous || VillageSettlements.constructionClear(var0, var6.employer, var13))) {
+                        if ((var13 == null || !var6.hosted || ContractCompanions.allows(var0,var1.unitId(),var13)) && (var13 == null
+                           || usable(var0, var13, var15) && (!var6.autonomous || VillageSettlements.constructionClear(var0, var6.employer, var13)))) {
                            var4.decrement(var3.count());
                            if (!var0.setBlockState(var11, var12, 2)) {
                               var4.increment(var3.count());
@@ -1142,6 +1225,7 @@ public final class BlueprintProjects extends PersistentState {
          var5.putUuid("foreman", var3.foreman);
          var5.putUuid("contract", var3.contract);
          var5.putBoolean("autonomous", var3.autonomous);
+         if(var3.hosted) new HostedProjectRecord(var3.id,var3.employer,var3.foreman,var3.contract,var3.escrow,new java.math.BigInteger(var3.amount),var3.currency,var3.cancelled,var3.expiresAtTick).write(var5);
          var5.putLong("territoryEpoch", var3.territoryEpoch);
          var5.putString("name", var3.name);
          var5.putLong("warehouse", var3.warehouse.asLong());
@@ -1176,7 +1260,7 @@ public final class BlueprintProjects extends PersistentState {
       return nbt;
    }
 
-   private static BlueprintProjects read(NbtCompound var0) {
+   static BlueprintProjects read(NbtCompound var0) {
       BlueprintProjects var1 = new BlueprintProjects();
       NbtList var2 = var0.getList("projects", 10);
 
@@ -1208,6 +1292,11 @@ public final class BlueprintProjects extends PersistentState {
                   var6
                );
                var13.autonomous = var4.getBoolean("autonomous");
+               var13.hosted=var4.getBoolean("hosted"); var13.cancelled=var4.getBoolean("cancelled");
+               var13.escrow=var4.getString("escrow"); var13.amount=var4.getString("amount"); var13.currency=var4.getString("currency");
+               if(var13.hosted) HostedProjectRecord.read(var4);
+               var13.expiresAtTick=var4.getLong("expiresAtTick");
+               var13.hostState="PREPARING";
                var13.territoryEpoch = var4.getLong("territoryEpoch");
                BitSet var14 = BitSet.valueOf(var4.getLongArray("finished"));
 
@@ -1272,6 +1361,9 @@ public final class BlueprintProjects extends PersistentState {
       long validatedTick = Long.MIN_VALUE;
       boolean valid;
       boolean autonomous;
+      boolean hosted, cancelled;
+      long expiresAtTick;
+      String escrow="", amount="0", currency="note", hostState="PREPARING", loggedHostState="";
       int remaining;
 
       Project(UUID var1, UUID var2, UUID var3, UUID var4, String var5, BlockPos var6, BlockPos var7, List<BlueprintCatalog.Cell> var8) {
