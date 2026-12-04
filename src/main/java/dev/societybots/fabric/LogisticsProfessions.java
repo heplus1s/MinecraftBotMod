@@ -157,6 +157,7 @@ final class LogisticsProfessions {
                return fail(var5, "取货箱没有所选物品，或背包／目的箱无空间。");
             } else {
                var5.transit.picked(Math.toIntExact(var16), var6);
+               ProfessionTrace.step(var1, BotOccupation.Profession.TRANSPORTER, "PICKUP");
                var5.carrying = var15;
                var5.carrierStockBeforePickup = var18;
                var5.detail = "从取货箱实际取出 " + var16 + " 件 " + var4 + "。";
@@ -194,6 +195,7 @@ final class LogisticsProfessions {
                }
 
                var3.transit.deposited(Math.toIntExact(var13), var4);
+               ProfessionTrace.step(var1, BotOccupation.Profession.TRANSPORTER, "DELIVER");
                if (var3.inTransit() == 0) {
                   var3.carrying = null;
                   var3.carrierStockBeforePickup = 0L;
@@ -260,6 +262,8 @@ final class LogisticsProfessions {
 
             var3.detail = var12.toString();
             var3.counted = true;
+            var profession = StaffEconomy.read(var0).civilianWork(var1.getUuid());
+            ProfessionTrace.step(var1, profession == null ? BotOccupation.Profession.CLERK : profession.role().profession(), "STOCKTAKE");
             var4.accept(var3.detail);
             return true;
          }

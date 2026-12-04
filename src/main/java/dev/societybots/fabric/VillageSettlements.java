@@ -1777,6 +1777,7 @@ public final class VillageSettlements extends PersistentState {
    }
 
    private static boolean buildFormalHome(ServerWorld var0, ServerPlayerEntity var1, boolean var2) {
+      if (var2) LOG.info("SB_SETTLE bot={} status=ATTEMPT",var1.getName().getString());
       MinecraftServer var3 = var0.getServer();
       UUID var4 = var1.getUuid();
       UUID var5 = var2 ? null : wagedEmployer(var3, var4);
@@ -1788,6 +1789,7 @@ public final class VillageSettlements extends PersistentState {
          boolean var8 = var5 != null && var7 != null && var7.next < var7.queue.size() && var5.equals(var7.permit);
          BlockPos var9 = personalResidence(var0, var6, var1, var5);
          if (var9 == null && !var8) {
+            if (var2) LOG.info("SB_SETTLE bot={} status=WAITING_LAND_OR_RESERVE",var1.getName().getString());
             return false;
          } else {
             UUID var10 = var9 != null ? var4 : var5;
@@ -1797,7 +1799,10 @@ public final class VillageSettlements extends PersistentState {
             } else {
                int var11 = var2 ? 1 : 2;
                VillageSettlements.HomeStep var12 = resolveHome(var0, var4, var10, var11, var1.getBlockPos(), inventoryStock(var1));
-               return var12 != null && applyHomeStep(var0, var1, var10, var11, var12);
+               boolean advanced = var12 != null && applyHomeStep(var0, var1, var10, var11, var12);
+               if (var2) LOG.info("SB_SETTLE bot={} status={}",var1.getName().getString(),
+                     settledHome(var0,var4) != null ? "SETTLED" : advanced ? "PROGRESS" : "WAITING_SITE_OR_MATERIALS");
+               return advanced;
             }
          }
       }
@@ -1816,7 +1821,9 @@ public final class VillageSettlements extends PersistentState {
                && SocietyBotsMod.isRegisteredOrdinary(var8)
                && var8.getServerWorld() == var0
                && !BlueprintProjects.explicitBusy(var3, var6)
-               && !ResidentSurvival.mustSuspend(var8)) {
+               && (LightBuyerAccess.liveIndependent(var8)
+                  ? dev.societybots.core.ProfessionChains.mayRun(AdvancedPriorities.level(var8))
+                  : !ResidentSurvival.mustSuspend(var8))) {
                boolean var9 = LightBuyerAccess.liveIndependent(var8);
                if (var9 || VillageSettlements.LayerTwo.eligible(var3, var6)) {
                   int var10 = var9 ? 1 : 2;
@@ -1853,6 +1860,8 @@ public final class VillageSettlements extends PersistentState {
             if (var9.isOf(var4.material) && var9.getCount() >= var4.count && !var9.hasNbt()) {
                if (placePrivateHome(var0, var5, var2, var3, var4.target, var9)) {
                   IndependentAutonomy.building(var1);
+                  if (var3 == 1) LOG.info("SB_SETTLE bot={} status={}",var1.getName().getString(),
+                        settledHome(var0,var5) != null ? "SETTLED" : "PROGRESS");
                   var10.markDirty();
                   var1.swingHand(Hand.MAIN_HAND, true);
                }

@@ -99,13 +99,13 @@ final class ProfessionActions {
 
    private static boolean general(BotOccupation.Profession var0) {
       return switch (var0) {
-         case ARMORER, BUTCHER, CARTOGRAPHER, CLERIC, FARMER, FISHERMAN, FLETCHER, LEATHERWORKER, LIBRARIAN, MASON, SHEPHERD, TOOLSMITH, WEAPONSMITH, TRANSPORTER, CLERK -> true;
+         case ARMORER, BUTCHER, CARTOGRAPHER, CLERIC, FARMER, FISHERMAN, FLETCHER, LEATHERWORKER, LIBRARIAN, MASON, SHEPHERD, TOOLSMITH, WEAPONSMITH, TRANSPORTER, CLERK, HOUSEHOLD_STEWARD -> true;
          default -> false;
       };
    }
 
    private static boolean byDepot(BotOccupation.Profession var0) {
-      return var0 == BotOccupation.Profession.CLERK || var0 == BotOccupation.Profession.TRANSPORTER;
+      return var0 == BotOccupation.Profession.HOUSEHOLD_STEWARD || var0 == BotOccupation.Profession.CLERK || var0 == BotOccupation.Profession.TRANSPORTER;
    }
 
    private static List<String> variants(BotOccupation.Profession var0) {
@@ -113,7 +113,7 @@ final class ProfessionActions {
          case FARMER -> List.of("小麦", "胡萝卜", "马铃薯", "甜菜根");
          case FISHERMAN -> List.of("fish");
          case SHEPHERD -> List.of("shear");
-         case TRANSPORTER, CLERK -> List.of();
+         case TRANSPORTER, CLERK, HOUSEHOLD_STEWARD -> List.of();
          default -> List.copyOf(CraftProfessions.variants(var0));
       };
    }
@@ -124,7 +124,7 @@ final class ProfessionActions {
          case FISHERMAN -> Set.of("", "fish", "钓鱼").contains(var1);
          case SHEPHERD -> ProfessionOrderText.supportsHusbandry(var1);
          case TRANSPORTER -> Identifier.tryParse(var1) != null && !var1.isBlank();
-         case CLERK -> var1.isEmpty();
+         case CLERK, HOUSEHOLD_STEWARD -> var1.isEmpty();
          default -> CraftProfessions.supports(var0, var1);
       };
    }
@@ -575,6 +575,8 @@ final class ProfessionActions {
             } else {
                BotOccupation.Profession var16 = var15.role().profession();
                BotOccupation.Profession var17 = var2 == null ? var16 : var2;
+               if (var17 == BotOccupation.Profession.HOUSEHOLD_STEWARD && (var16 != var17 || var4 != 1))
+                  return "管家复核需要当前管家岗位，每次一次。";
                if (!general(var17)) {
                   return "请指定已支持的普通动作；军队、管家与其他专用工单使用原有入口。";
                } else if (var2 == null || !CraftProfessions.supports(var17, "") || !var5.isBlank() && recipeAction(var5) == var17) {
@@ -719,6 +721,7 @@ final class ProfessionActions {
          }
          case TRANSPORTER -> "取 " + var2 + " 件 " + var1 + "，送到 " + var3;
          case CLERK -> "到场盘点，不改库存";
+         case HOUSEHOLD_STEWARD -> "盘点仓库后复核家庭人员并向户主报告";
          default -> "加工 " + var2 + " 批" + (var1.isEmpty() ? "" : " " + var1);
       };
    }
@@ -1046,19 +1049,19 @@ final class ProfessionActions {
       return switch (var1.profession()) {
          case FARMER -> FarmProfession.choose(var1.bot(), var1.area(), var1.variant());
          case FISHERMAN, SHEPHERD -> AnimalProfessions.choose(var1.bot(), var1.area(), var1.profession(), var1.variant());
-         case TRANSPORTER, CLERK -> LogisticsProfessions.choose(
+         case TRANSPORTER, CLERK, HOUSEHOLD_STEWARD -> LogisticsProfessions.choose(
             var1.owner(),
             var1.bot(),
             var1.area(),
             var1.depot(),
-            var1.profession(),
+            var1.profession() == BotOccupation.Profession.HOUSEHOLD_STEWARD ? BotOccupation.Profession.CLERK : var1.profession(),
             var1.variant(),
             var0.transit,
             var1.quantity() - var0.done(),
             !var0.routine,
             var2x -> {
                record(var0, var2x);
-               if (var1.profession() == BotOccupation.Profession.CLERK) {
+               if (var1.profession() == BotOccupation.Profession.CLERK || var1.profession() == BotOccupation.Profession.HOUSEHOLD_STEWARD) {
                   say(var1.owner(), var2x);
                }
             }
@@ -1138,6 +1141,16 @@ final class ProfessionActions {
    }
 
    private static boolean finish(ProfessionActions.Job var0, String var1) {
+      if (var1.equals("已完成")) {
+         if (var0.order.profession() == BotOccupation.Profession.HOUSEHOLD_STEWARD) {
+            ProfessionTrace.step(var0.order.bot(), var0.order.profession(), "HOUSEHOLD_REVIEW");
+            var snapshot = StaffEconomy.read(var0.order.owner());
+            if (!snapshot.ready()) return finish(var0, "家庭名册不可用，未完成复核");
+            say(var0.order.owner(), "家庭名册复核：家务席位 " + snapshot.tables().household().size()
+                  + "，军务席位 " + snapshot.tables().military().size() + "；" + var0.transit.detail());
+         }
+         ProfessionTrace.step(var0.order.bot(), var0.order.profession(), "REPORT");
+      }
       if (var0.order.profession() == BotOccupation.Profession.TRANSPORTER && var0.transit.inTransit() > 0) {
          var1 = var1 + "；尚有 " + var0.transit.inTransit() + " 件留在 Bot 背包，请检查";
       }
@@ -1231,13 +1244,13 @@ final class ProfessionActions {
       }
 
       boolean logistics() {
-         return this.order.profession() == BotOccupation.Profession.TRANSPORTER || this.order.profession() == BotOccupation.Profession.CLERK;
+         return this.order.profession() == BotOccupation.Profession.TRANSPORTER || this.order.profession() == BotOccupation.Profession.CLERK || this.order.profession() == BotOccupation.Profession.HOUSEHOLD_STEWARD;
       }
 
       int done() {
          return switch (this.order.profession()) {
             case TRANSPORTER -> this.transit.delivered();
-            case CLERK -> this.transit.complete() ? 1 : 0;
+            case CLERK, HOUSEHOLD_STEWARD -> this.transit.complete() ? 1 : 0;
             default -> this.performed;
          };
       }

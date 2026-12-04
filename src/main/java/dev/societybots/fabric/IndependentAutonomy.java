@@ -1,6 +1,5 @@
 package dev.societybots.fabric;
 
-import com.google.gson.JsonParser;
 import dev.societybots.core.CounterVisit;
 import dev.societybots.core.Stage0Policy;
 import dev.societybots.core.AdvancedArbitration;
@@ -142,13 +141,18 @@ public final class IndependentAutonomy {
     }
 
     public static boolean mayRecruit(ServerPlayerEntity bot) {
+        if (bot == null || !AdvancedPriorities.eligible(bot)) return false;
         ServerWorld world = bot.getServerWorld();
         MinecraftServer server = world.getServer();
         if (!LightBuyerAccess.liveIndependent(bot) || preempted(bot)
+                || AdvancedPriorities.level(bot) != AdvancedArbitration.Level.FREE_AUTONOMY
+                || LiveWars.recruitmentSealed(bot, bot.getBlockPos())
                 || VillageSettlements.settledHome(world, bot.getUuid()) == null) return false;
         BigDecimal balance = VillageSettlements.titleSavings(server, bot.getUuid());
         BigDecimal reserve = VillageSettlements.titleReserve(server, bot.getUuid());
-        return IndependentAutonomyPolicy.canRecruit(balance, reserve, VillageSettlements.newWorkerReserveMonths());
+        return dev.societybots.core.ProfessionChains.mayRecruit(true, true,
+                IndependentAutonomyPolicy.canRecruit(balance, reserve, VillageSettlements.newWorkerReserveMonths()),
+                false, AdvancedPriorities.level(bot));
     }
 
     static boolean buildingPathPermitted(ServerPlayerEntity bot) {
@@ -464,6 +468,7 @@ public final class IndependentAutonomy {
             }
             if (!drops.isEmpty()) s.drops = new Drops(drops, now + REST);
             if (stage0Needed(s.bot)) LOG.info("SB_STAGE0 bot={} harvested={} pos={}",s.bot.getName().getString(),job.goal(),job.target());
+            if (job.goal() == Goal.ORE) ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "MINE");
             LOG.info("BOT_AUTONOMY harvested {} {} {}", s.bot.getName().getString(), job.goal(), job.target());
             s.stop();
             s.next = now + REST;
@@ -489,7 +494,10 @@ public final class IndependentAutonomy {
                 int before = count(s.bot, type);
                 item.onPlayerCollision(s.bot);
                 int taken = count(s.bot, type) - before;
-                if (taken > 0 && sellable(type)) s.gathered.merge(type, taken, Integer::sum);
+                if (taken > 0 && sellable(type)) {
+                    s.gathered.merge(type, taken, Integer::sum);
+                    ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "COLLECT");
+                }
             }
             return item.isRemoved();
         });
@@ -502,12 +510,19 @@ public final class IndependentAutonomy {
 
     private static boolean considerMarket(Session s, int now) {
         s.gathered.replaceAll((item, n) -> Math.min(n, count(s.bot, item)));
-        if (now < s.nextTrade || !FabricLoader.getInstance().isModLoaded("shopmod")
-                || s.gathered.values().stream().noneMatch(n -> n >= MARKET_STOCK)) return false;
+        if (now < s.nextTrade || s.gathered.values().stream().noneMatch(n -> n >= MARKET_STOCK)) return false;
+        if (!FabricLoader.getInstance().isModLoaded("shopmod")) {
+            s.nextTrade = now + TRADE_INTERVAL;
+            LOG.info("SB_SHOP bot={} status=SHOPMOD_ABSENT items=retained",s.bot.getName().getString());
+            return false;
+        }
         s.nextTrade = now + TRADE_INTERVAL;
         if (WorldCounters.nearby(s.bot, CounterVisit.Service.SHOP)) return sell(s, now);
         WorkWalk next = WorldCounters.nearbyShopStand(s.bot, p -> safeWalk(s.bot, p)).orElse(null);
-        if (next == null) return false;
+        if (next == null) {
+            LOG.info("SB_SHOP bot={} status=NO_REGISTERED_SHOP items=retained",s.bot.getName().getString());
+            return false;
+        }
         s.job = new Job(Goal.MARKET, next.destination(), null, next, now + ACTIVE_DEADLINE);
         return true;
     }
@@ -518,23 +533,18 @@ public final class IndependentAutonomy {
         for (Item item : java.util.List.of(Items.COAL, Items.RAW_IRON, Items.RAW_COPPER)) {
             int before = count(s.bot, item);
             int qty = Math.min(Math.min(s.gathered.getOrDefault(item, 0), before), 8);
-            if (qty < MARKET_STOCK) continue;
+            if (!dev.societybots.core.ProfessionChains.maySell(FabricLoader.getInstance().isModLoaded("shopmod"),
+                    WorldCounters.nearby(s.bot, CounterVisit.Service.SHOP), s.gathered.getOrDefault(item,0), before)) continue;
             String key = Registries.ITEM.getId(item).toString();
             try {
-                Class<?> api = Class.forName("dev.jdguo.shop.api.ShopMarket");
-                var quote = api.getMethod("quote", UUID.class, String.class, int.class, boolean.class);
-                var execute = api.getMethod("execute", UUID.class, String.class, int.class, boolean.class, BigDecimal.class);
-                var result = JsonParser.parseString((String) quote.invoke(null, s.bot.getUuid(), key, qty, false)).getAsJsonObject();
-                if (!result.get("ok").getAsBoolean()) continue;
-                BigDecimal total = new BigDecimal(result.get("total").getAsString());
-                if (total.signum() <= 0 || !WorldCounters.nearby(s.bot, CounterVisit.Service.SHOP)) return false;
-                var settlement = JsonParser.parseString((String) execute.invoke(null, s.bot.getUuid(), key, qty, false, total)).getAsJsonObject();
-                if (!settlement.get("ok").getAsBoolean()) return false;
-                LOG.info("BOT_AUTONOMY sold {} {} x{} for {}", s.bot.getName().getString(), key, qty, total);
-                return true;
-            } catch (ReflectiveOperationException | LinkageError | RuntimeException unavailable) {
-                // Unknown outcome: do not retry in this tick. Shop owns its recovery journal.
-                return false;
+                var result = dev.societybots.core.ShopOutputSale.sell(
+                        FabricLoader.getInstance().isModLoaded("shopmod"),
+                        () -> WorldCounters.nearby(s.bot, CounterVisit.Service.SHOP),s.bot.getUuid(),key,qty);
+                LOG.info("SB_SHOP bot={} status={} item={} quantity={} total={}",
+                        s.bot.getName().getString(),result.status(),key,qty,result.total());
+                if (result.status().equals("QUOTE_REFUSED")) continue;
+                if (result.sold()) ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "DEPOSIT_OR_SELL");
+                return result.sold();
             } finally {
                 int consumed = Math.max(0, before - count(s.bot, item));
                 s.gathered.computeIfPresent(item, (unused, recorded) -> Math.max(0, recorded - consumed));

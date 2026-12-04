@@ -253,16 +253,16 @@ final class ProfessionRoutine {
     private static boolean routineJob(Profession p) {
         if(p==null) return false;
         return switch(p) {
-            case FARMER,FISHERMAN,SHEPHERD,CLERK,TRANSPORTER,ARMORER,BUTCHER,CARTOGRAPHER,CLERIC,
+            case FARMER,FISHERMAN,SHEPHERD,CLERK,HOUSEHOLD_STEWARD,TRANSPORTER,ARMORER,BUTCHER,CARTOGRAPHER,CLERIC,
                     FLETCHER,LEATHERWORKER,LIBRARIAN,MASON,TOOLSMITH,WEAPONSMITH -> true;
             default -> false;
         };
     }
     private static WorkSites.Kind kind(Profession p) {
-        return p==Profession.CLERK || p==Profession.TRANSPORTER?WorkSites.Kind.DEPOT:WorkSites.Kind.AREA;
+        return p==Profession.HOUSEHOLD_STEWARD || p==Profession.CLERK || p==Profession.TRANSPORTER?WorkSites.Kind.DEPOT:WorkSites.Kind.AREA;
     }
     private static boolean validCount(Profession p,int n) {
-        return n>=1 && n<=switch(p) { case CLERK -> 1; case TRANSPORTER -> 32; default -> 16; };
+        return n>=1 && n<=switch(p) { case CLERK,HOUSEHOLD_STEWARD -> 1; case TRANSPORTER -> 32; default -> 16; };
     }
     private static boolean validVariant(Profession p,String v) {
         if(v==null || v.length()>64 || !v.matches("[\\p{L}\\p{N}_./:-]*")) return false;
@@ -270,7 +270,7 @@ final class ProfessionRoutine {
             case FARMER -> FarmProfession.supports(v);
             case FISHERMAN -> Set.of("","fish","钓鱼").contains(v);
             case SHEPHERD -> dev.societybots.core.ProfessionOrderText.supportsHusbandry(v);
-            case CLERK -> v.isEmpty();
+            case CLERK,HOUSEHOLD_STEWARD -> v.isEmpty();
             case TRANSPORTER -> {
                 var id=Identifier.tryParse(v);
                 yield !v.isEmpty() && id!=null && Registries.ITEM.containsId(id) && !"minecraft:air".equals(id.toString());

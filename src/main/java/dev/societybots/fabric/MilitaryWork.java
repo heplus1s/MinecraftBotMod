@@ -330,6 +330,7 @@ final class MilitaryWork {
                                     }
                                  }
 
+                                 if (var11.cavalry) ProfessionTrace.step(var6, BotOccupation.Profession.CAVALRY, "MOUNT");
                                  var11.marchChosen = true;
                                  ResidentBreaks.interrupt(var2, var5);
                                  var8x.put(var5, var11);
@@ -419,6 +420,7 @@ final class MilitaryWork {
                         var0.record(var12);
                         var0.owner.sendMessage(Text.literal("【工单 " + var0.code + "】" + var12), false);
                         var0.musterDeadline = var0.world.getTime() + 220L;
+                        ProfessionTrace.step(var0.officer, profession(var0), "MUSTER");
                         offerSquad(var0, var9x);
                      }
                   }
@@ -554,21 +556,25 @@ final class MilitaryWork {
                         return end(var0, "战斗路线进入他人领地或敏感设施，已停手。");
                      } else if (var0.declines < 3 && !var0.blocked) {
                         var0.arrived = var0.site.covers(location(var0)) && location(var0).isWithinDistance(var0.site.position(), 6.0);
+                        if (var0.arrived && !var0.observedSite) {
+                           var0.observedSite = true;
+                           ProfessionTrace.step(var0.officer, profession(var0), "OBSERVE_OR_FIGHT");
+                        }
                         List<HostileEntity> var3 = var0.arrived ? hostiles(var0) : List.of();
                         List<HostileEntity> var4 = var3.stream()
                            .filter(var1x -> allowed(var0, var1x) && var0.officer.canSee(var1x))
                            .sorted(Comparator.comparingDouble(var0.officer::squaredDistanceTo))
                            .toList();
                         if (var0.arrived && var0.order.kind() == ChatWorkOrder.Kind.SCOUT) {
-                           return end(var0, "已抵达 " + var0.name + "。当前视线内记录到 " + var4.size() + " 个游戏敌对生物；未交战。");
+                           return guardThenReport(var0, "已抵达 " + var0.name + "。当前视线内记录到 " + var4.size() + " 个游戏敌对生物；未交战。");
                         } else {
                            boolean var6 = var0.order.kind() == ChatWorkOrder.Kind.CLEAR;
                            if (var0.arrived && var6 && var3.isEmpty() && allLoaded(var0)) {
-                              if (var0.report.defeated && var0.report.combined && ChatOrderIntake.canAsk(var0.owner, var0.order)) {
+                              if (var0.guardUntil == 0 && var0.report.defeated && var0.report.combined && ChatOrderIntake.canAsk(var0.owner, var0.order)) {
                                  LiveLeadership.confirmed(var0.world.getServer(), var0.commander, StaffTables.Seat.OFFICER, var0.report.id.toString());
                               }
 
-                              return end(var0, var0.report.defeated ? "已清理 " + var0.name + "；复核标记范围，未发现剩余敌对生物。" : "已抵达 " + var0.name + "；标记范围内当前未发现敌对生物。");
+                              return guardThenReport(var0, var0.report.defeated ? "已清理 " + var0.name + "；复核标记范围，未发现剩余敌对生物。" : "已抵达 " + var0.name + "；标记范围内当前未发现敌对生物。");
                            } else {
                               LinkedHashMap var7 = new LinkedHashMap();
                               if (!var0.arrived) {
@@ -715,6 +721,7 @@ final class MilitaryWork {
    }
 
    private static void move(MilitaryWork.Patrol var0, BlockPos var1, boolean var2) {
+      ProfessionTrace.step(var0.officer, profession(var0), "MARCH");
       var0.walk = WorkWalk.combatPoint(var0.officer, var0.mount, var1, var0.officer.getUuid()).orElse(null);
       if (var0.walk == null) {
          if (var2) {
@@ -899,6 +906,23 @@ final class MilitaryWork {
       }
    }
 
+   private static BotOccupation.Profession profession(MilitaryWork.Patrol patrol) {
+      return patrol.commander.equals(patrol.officer.getUuid()) ? BotOccupation.Profession.OFFICER
+            : patrol.cavalry ? BotOccupation.Profession.CAVALRY : BotOccupation.Profession.SOLDIER;
+   }
+
+   private static boolean guardThenReport(MilitaryWork.Patrol patrol, String report) {
+      var job = profession(patrol);
+      if (patrol.guardUntil == 0) {
+         patrol.guardUntil = patrol.world.getTime() + 60;
+         ProfessionTrace.step(patrol.officer, job, "GUARD");
+      }
+      // Re-evaluate the actual site and threats each tick; survival and authority gates remain above us.
+      if (patrol.world.getTime() < patrol.guardUntil) return true;
+      ProfessionTrace.step(patrol.officer, job, "REPORT");
+      return end(patrol, report);
+   }
+
    private static boolean end(MilitaryWork.Patrol var0, String var1) {
       var0.record(var1);
       if (var0.world.getServer().getPlayerManager().getPlayer(var0.owner.getUuid()) == var0.owner) {
@@ -930,11 +954,13 @@ final class MilitaryWork {
       long revision;
       long payCheckAt;
       long musterDeadline;
+      long guardUntil;
       int declines;
       int pendingMuster;
       boolean deferredMarch;
       boolean waiting;
       boolean arrived;
+      boolean observedSite;
       boolean blocked;
       boolean stopped;
       boolean targetBlocked;

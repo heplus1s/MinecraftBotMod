@@ -68,6 +68,7 @@ final class WorkAssignments {
         void record(String fact) {
             this.fact=fact; this.next=group().world().getTime()+10;
             LiveWork.assignmentFact(group().owner(),bot,fact);
+
         }
         void stop() { stopped=true; if(motion!=null) motion.stop(); }
     }
@@ -280,6 +281,10 @@ final class WorkAssignments {
         return options;
     }
 
+    private static void trace(Worker w,String step) {
+        if (w.group().draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS)
+            ProfessionTrace.step(w.bot,dev.societybots.core.BotOccupation.Profession.MINER,step);
+    }
     private static void act(Worker w,Action action) {
         var target=action.target();
         switch(action.verb()) {
@@ -323,14 +328,14 @@ final class WorkAssignments {
                 }
                 w.inventorySeen=count(w);
                 if(gain<=0) { w.idle++; w.record("掉落物没有进入背包；可能距离过远或背包已满。"); }
-                else { w.cargo+=gain; w.idle=0; w.record("实际拾取 "+gain+" 件。"); }
+                else { trace(w,"COLLECT"); w.cargo+=gain; w.idle=0; w.record("实际拾取 "+gain+" 件。"); }
             }
             case "deposit" -> {
                 int allowed=Math.min(w.group().draft().quota()-w.order.delivered,Math.min(w.cargo,Math.max(0,count(w)-w.original)));
                 int moved=WorkDelivery.deposit(w.bot,w.group().depot().position(),
                         item->resourceItem(w,item.toStack()),allowed);
                 if(moved<=0) { w.idle++; w.record("没有入库：箱子满、位置或访问权限变化。"); }
-                else { w.cargo-=moved; w.inventorySeen=count(w); w.order.delivered+=moved; w.idle=0; w.record("已实际入库 "+moved+" 件。"); }
+                else { trace(w,"DEPOSIT_OR_SELL"); w.cargo-=moved; w.inventorySeen=count(w); w.order.delivered+=moved; w.idle=0; w.record("已实际入库 "+moved+" 件。"); }
             }
         }
     }
@@ -354,6 +359,7 @@ final class WorkAssignments {
                     w.drops.put(entity.getUuid(),amount);
                 }
             }
+            trace(w,"MINE");
             w.lookWait=12;
         } else {
             w.blocked.add(target.position()); w.record("游戏没有允许破坏这个方块。");
@@ -375,6 +381,7 @@ final class WorkAssignments {
         int gained=Math.min(disappeared,Math.max(0,present-w.inventorySeen));
         w.inventorySeen=present;
         if(gained>0) {
+            trace(w,"COLLECT");
             w.cargo=Math.min(w.cargo+gained,Math.max(0,present-w.original));
             w.idle=0;
             w.record("游戏拾取了本工单的 "+gained+" 件掉落物。");
