@@ -28,17 +28,27 @@ public final class ChatWorkOrder {
     private static final Pattern NAMED_WOOD=Pattern.compile("^(?:请)?(?:去|到|在)\\s*([\\p{L}\\p{N}_-]{1,24}?)\\s*(?:帮我|给我)?(?:采集木头|采集原木|砍木头|砍树)"
             +"(?:[，, ]*(?:采|砍|目标)\\s*([1-9][0-9]{0,2})\\s*根?(?:原木|木头)?(?:就停)?)?"
             +"(?:[，, ]*(?:放进|送到|交到)\\s*([\\p{L}\\p{N}_-]{1,24}))?[。！!]?$");
+    public static final int AS_MANY_CAP=256;
+    public static final String BOT_FEET="@bot_feet";
+    public enum Location { MISSING, LABEL, BOT_FEET }
+    public static boolean underFoot(String text) {
+        return text!=null && text.strip().replaceFirst("[。！!]$", "").equals("从你脚下开始挖");
+    }
     public enum Kind { MINE_DIAMONDS, COLLECT_WOOD, SCOUT, CLEAR }
     public enum SiteKind { OUTPOST, HOSTILE_SITE }
     public enum Bearing { N, NE, E, SE, S, SW, W, NW }
     public record Draft(List<UUID> workers,Kind kind,String areaOrMarker,Integer quota,String warehouse,
-                        SiteKind siteKind,Bearing bearing) {
+                        SiteKind siteKind,Bearing bearing,boolean asManyAsPossible) {
+        public Draft(List<UUID> workers,Kind kind,String areaOrMarker,Integer quota,String warehouse,SiteKind siteKind,Bearing bearing) {
+            this(workers,kind,areaOrMarker,quota,warehouse,siteKind,bearing,false);
+        }
+        public Location location() { return areaOrMarker==null?Location.MISSING:BOT_FEET.equals(areaOrMarker)?Location.BOT_FEET:Location.LABEL; }
         public Draft { workers=List.copyOf(workers); }
         public enum Missing { AREA, QUANTITY, WAREHOUSE, BEARING, MARKER }
         public Optional<Missing> missing() {
             return Optional.ofNullable(switch(kind) {
                 case MINE_DIAMONDS,COLLECT_WOOD -> areaOrMarker==null?Missing.AREA:
-                        quota==null?Missing.QUANTITY:warehouse==null?Missing.WAREHOUSE:null;
+                        quota==null?Missing.QUANTITY:warehouse==null && !asManyAsPossible?Missing.WAREHOUSE:null;
                 case SCOUT -> bearing==null?Missing.BEARING:null;
                 case CLEAR -> areaOrMarker==null?Missing.MARKER:null;
             });
@@ -51,17 +61,20 @@ public final class ChatWorkOrder {
             String value=input.strip();
             var field=missing().orElseThrow();
             return switch(field) {
-                case AREA, MARKER -> validLabel(value)?Optional.of(new Draft(workers,kind,value,quota,warehouse,siteKind,bearing)):Optional.empty();
-                case WAREHOUSE -> validLabel(value)?Optional.of(new Draft(workers,kind,areaOrMarker,quota,value,siteKind,bearing)):Optional.empty();
+                case AREA, MARKER -> field==Missing.AREA && underFoot(value)
+                        ?Optional.of(new Draft(workers,kind,BOT_FEET,quota,warehouse,siteKind,bearing,asManyAsPossible))
+                        :validLabel(value)?Optional.of(new Draft(workers,kind,value,quota,warehouse,siteKind,bearing,asManyAsPossible)):Optional.empty();
+                case WAREHOUSE -> !underFoot(value) && validLabel(value)?Optional.of(new Draft(workers,kind,areaOrMarker,quota,value,siteKind,bearing,asManyAsPossible)):Optional.empty();
                 case QUANTITY -> {
+                    if(value.equals("尽可能多")) yield Optional.of(new Draft(workers,kind,areaOrMarker,AS_MANY_CAP,warehouse,siteKind,bearing,true));
                     String number=value.replaceFirst("[颗根]$","").strip();
                     if(!number.matches("[1-9][0-9]{0,2}")) yield Optional.empty();
                     int count=Integer.parseInt(number);
-                    yield count<=256?Optional.of(new Draft(workers,kind,areaOrMarker,count,warehouse,siteKind,bearing)):Optional.empty();
+                    yield count<=256?Optional.of(new Draft(workers,kind,areaOrMarker,count,warehouse,siteKind,bearing,asManyAsPossible)):Optional.empty();
                 }
                 case BEARING -> {
                     var direction=direction(value.replaceFirst("方向$","").strip());
-                    yield direction==null?Optional.empty():Optional.of(new Draft(workers,kind,areaOrMarker,quota,warehouse,siteKind,direction));
+                    yield direction==null?Optional.empty():Optional.of(new Draft(workers,kind,areaOrMarker,quota,warehouse,siteKind,direction,asManyAsPossible));
                 }
             };
         }
@@ -105,15 +118,16 @@ public final class ChatWorkOrder {
             if(id==null || !workers.add(id)) return Optional.empty();
         }
         String phrase=head.group(2).strip();
-        var mining=MINE.matcher(phrase);
+        boolean asMany=phrase.contains("挖尽可能多的钻石");
+        var mining=MINE.matcher(phrase.replace("挖尽可能多的钻石","挖钻石"));
         if(mining.matches()) {
-            var count=mining.group(2)==null?null:Integer.valueOf(mining.group(2));
+            Integer count=mining.group(2)==null?(asMany?Integer.valueOf(AS_MANY_CAP):null):Integer.valueOf(mining.group(2));
             if(count!=null && count>256) return Optional.empty();
             String label=mining.group(1);
             var directionOnly=label==null?null:DIRECTIONAL_AREA.matcher(label);
             Bearing bearing=directionOnly!=null && directionOnly.matches()?direction(directionOnly.group(1)):null;
             return Optional.of(new Draft(List.copyOf(workers),Kind.MINE_DIAMONDS,bearing==null?label:null,
-                    count,mining.group(3),null,bearing));
+                    count,mining.group(3),null,bearing,asMany));
         }
         var wood=WOOD.matcher(phrase);
         if(wood.matches()) {
