@@ -2,6 +2,9 @@ package dev.societybots.fabric;
 
 import com.google.gson.JsonParser;
 import dev.societybots.core.CounterVisit;
+import dev.societybots.core.Stage0Policy;
+import dev.societybots.core.AdvancedArbitration;
+import net.minecraft.block.entity.AbstractFurnaceBlockEntity;
 import dev.societybots.core.IndependentAutonomyPolicy;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -13,6 +16,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -54,7 +58,7 @@ public final class IndependentAutonomy {
     private static final int TRADE_INTERVAL = 400;
     private static final int MARKET_STOCK = 4;
 
-    private enum Goal { WOOD, ORE, FOOD, MARKET, SCOUT }
+    private enum Goal { WOOD, ORE, IRON, FUEL, FOOD, MARKET, SCOUT }
     private record Drops(Map<UUID, ItemStack> items, int until) {}
 
     private record Job(Goal goal, BlockPos target, BlockState original, WorkWalk route, int deadline) {}
@@ -65,6 +69,11 @@ public final class IndependentAutonomy {
         final BlockPos start;
         final Map<BlockPos, Integer> retry = new HashMap<>();
         final Map<Item, Integer> gathered = new HashMap<>();
+        BlockPos furnace;
+        AbstractFurnaceBlockEntity furnaceEntity;
+        int pendingIron;
+        Stage0Policy.Step stage;
+        AdvancedArbitration.Level priority;
         int nextTrade;
         Integer buildingRetry;
         int next;
@@ -89,8 +98,12 @@ public final class IndependentAutonomy {
     private IndependentAutonomy() {}
 
     static void install() {
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            var sessions = SESSIONS.remove(server);
+            if (sessions != null) sessions.values().forEach(Session::stop);
+        });
         ServerTickEvents.START_SERVER_TICK.register(server -> SESSIONS.getOrDefault(server, Map.of()).values().forEach(s -> {
-            if (s.job != null && (!LightBuyerAccess.liveIndependent(s.bot) || preempted(s.bot))) s.stop();
+            if (s.job != null && (!AdvancedPriorities.eligible(s.bot) || preempted(s.bot))) s.stop();
         }));
         ServerTickEvents.END_SERVER_TICK.register(IndependentAutonomy::tick);
     }
@@ -99,8 +112,13 @@ public final class IndependentAutonomy {
         return SESSIONS.getOrDefault(bot.getServerWorld().getServer(), Map.of()).get(bot.getUuid());
     }
 
+    static void yieldMotion(ServerPlayerEntity bot) {
+        var s = current(bot);
+        if (s != null) s.stop();
+    }
+
     static String activity(ServerPlayerEntity bot) {
-        if (bot == null || !LightBuyerAccess.liveIndependent(bot)) return null;
+        if (bot == null || !AdvancedPriorities.eligible(bot)) return null;
         if (VillageSettlements.autonomousWalking(bot.getServerWorld(), bot.getUuid())) return "前往工地";
         Session session = current(bot);
         if (session == null) return null;
@@ -108,7 +126,7 @@ public final class IndependentAutonomy {
         if (session.job == null) return preempted(bot) ? null : "整理补给";
         return switch (session.job.goal()) {
             case WOOD -> "采集木材";
-            case ORE -> "开采矿石";
+            case ORE, IRON, FUEL -> "开采矿石";
             case FOOD -> "寻找食物";
             case MARKET -> "前往商店";
             case SCOUT -> "勘察附近";
@@ -134,6 +152,7 @@ public final class IndependentAutonomy {
     }
 
     static boolean buildingPathPermitted(ServerPlayerEntity bot) {
+        if (AdvancedPriorities.level(bot) != AdvancedArbitration.Level.FREE_AUTONOMY) return false;
         Session s = current(bot);
         return s == null || s.buildingRetry == null
                 || IndependentAutonomyPolicy.ready(bot.getServerWorld().getServer().getTicks(), s.buildingRetry);
@@ -160,7 +179,8 @@ public final class IndependentAutonomy {
         ServerWorld world = bot.getServerWorld();
         MinecraftServer server = world.getServer();
         UUID id = bot.getUuid();
-        return BlueprintProjects.explicitBusy(server, id) || ProfessionActions.busy(server, id)
+        return !AdvancedPriorities.autonomous(bot) || HiredStandby.assigned(server, id)
+                || BlueprintProjects.explicitBusy(server, id) || ProfessionActions.busy(server, id)
                 || VillageSettlements.autonomousWalking(world, id)
                 || LiveHiring.negotiating(server, id) || ResidentSurvival.blocksAutonomy(bot)
                 || bot.isUsingItem() || bot.hasVehicle();
@@ -171,7 +191,7 @@ public final class IndependentAutonomy {
         Set<UUID> present = new HashSet<>();
         int now = server.getTicks();
         for (ServerPlayerEntity bot : server.getPlayerManager().getPlayerList()) {
-            if (!LightBuyerAccess.liveIndependent(bot) || !bot.isAlive()) continue;
+            if (!AdvancedPriorities.eligible(bot) || !bot.isAlive()) continue;
             UUID id = bot.getUuid();
             present.add(id);
             Session s = sessions.get(id);
@@ -180,11 +200,18 @@ public final class IndependentAutonomy {
                 s = new Session(bot);
                 sessions.put(id, s);
             }
+            var priority = AdvancedPriorities.level(bot);
+            if (s.priority != priority) {
+                s.priority = priority;
+                LOG.info("SB_ARBITRATION bot={} level={}",bot.getName().getString(),priority);
+            }
             if (preempted(bot)) {
                 s.stop();
                 s.next = now + REST;
                 continue;
             }
+            HiredStandby.yieldMotion(bot);
+            ResidentBreaks.interrupt(server, id);
             // Server tick callback runs after all existing explicit work handlers.
             if (s.job != null) {
                 advance(s, now);
@@ -212,6 +239,7 @@ public final class IndependentAutonomy {
             if (!chooseResource(s, now, anchor, Goal.FOOD)) chooseScout(s, now, anchor);
             return;
         }
+        if (stage0Needed(s.bot)) { stage0(s, now, anchor); return; }
         if (considerMarket(s, now)) return;
         int timber = 0;
         for (int slot = 0; slot < 36; slot++) {
@@ -245,7 +273,7 @@ public final class IndependentAutonomy {
         for (BlockPos p : candidates) {
             if (tried++ >= MAX_CANDIDATES) break;
             BlockState state = s.world.getBlockState(p);
-            if (!ownedOrUntouched(s.bot, p) || (goal == Goal.ORE && tool(s.bot, state) < 0)) {
+            if (!ownedOrUntouched(s.bot, p) || ((goal == Goal.ORE || goal == Goal.IRON || goal == Goal.FUEL) && tool(s.bot, state) < 0)) {
                 defer(s, p, now);
                 continue;
             }
@@ -334,7 +362,9 @@ public final class IndependentAutonomy {
     private static boolean matches(ServerWorld world, BlockPos pos, BlockState state, Goal goal) {
         if (goal == Goal.FOOD) return state.isOf(Blocks.SWEET_BERRY_BUSH) && state.get(SweetBerryBushBlock.AGE) == 3;
         if (state.hasBlockEntity()) return false;
-        if (goal == Goal.ORE) {
+        if (goal == Goal.ORE || goal == Goal.IRON || goal == Goal.FUEL) {
+            if (goal == Goal.IRON && !(state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE))) return false;
+            if (goal == Goal.FUEL && !(state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.DEEPSLATE_COAL_ORE))) return false;
             // Plain stone cannot be distinguished from player-placed masonry here.
             if (!(state.isOf(Blocks.COAL_ORE) || state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.COPPER_ORE)
                     || state.isOf(Blocks.DEEPSLATE_COAL_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE)
@@ -433,6 +463,7 @@ public final class IndependentAutonomy {
                 drops.put(item.getUuid(), item.getStack().copy());
             }
             if (!drops.isEmpty()) s.drops = new Drops(drops, now + REST);
+            if (stage0Needed(s.bot)) LOG.info("SB_STAGE0 bot={} harvested={} pos={}",s.bot.getName().getString(),job.goal(),job.target());
             LOG.info("BOT_AUTONOMY harvested {} {} {}", s.bot.getName().getString(), job.goal(), job.target());
             s.stop();
             s.next = now + REST;
@@ -512,6 +543,133 @@ public final class IndependentAutonomy {
         return false;
     }
 
+    static boolean stage0Needed(ServerPlayerEntity bot) {
+        return !ironPick(bot) || count(bot, Items.IRON_SHOVEL) == 0 || count(bot, Items.IRON_SWORD) == 0;
+    }
+
+    private static boolean ironPick(ServerPlayerEntity bot) {
+        return count(bot, Items.IRON_PICKAXE) + count(bot, Items.DIAMOND_PICKAXE) + count(bot, Items.NETHERITE_PICKAXE) > 0;
+    }
+    private static boolean stonePick(ServerPlayerEntity bot) {
+        return ironPick(bot) || count(bot, Items.STONE_PICKAXE) > 0;
+    }
+    private static boolean woodPick(ServerPlayerEntity bot) { return count(bot, Items.WOODEN_PICKAXE) > 0; }
+    private static BlockPos table(ServerPlayerEntity bot) {
+        var world = bot.getServerWorld();
+        for (var p : BlockPos.iterate(bot.getBlockPos().add(-4,-2,-4), bot.getBlockPos().add(4,2,4)))
+            if (WorkWalk.loaded(world,p) && world.getBlockState(p).isOf(Blocks.CRAFTING_TABLE)
+                    && ownedOrUntouched(bot,p) && WorkWalk.reachable(bot,p)) return p.toImmutable();
+        return null;
+    }
+    private static int ironNeeded(ServerPlayerEntity bot) {
+        return (ironPick(bot) ? 0 : 3) + (count(bot,Items.IRON_SHOVEL) > 0 ? 0 : 1)
+                + (count(bot,Items.IRON_SWORD) > 0 ? 0 : 2);
+    }
+    private static boolean furnaceReady(Session s) {
+        return s.furnace != null && WorkWalk.loaded(s.world,s.furnace)
+                && s.world.getBlockEntity(s.furnace) == s.furnaceEntity && s.furnaceEntity != null
+                && s.world.getBlockState(s.furnace).isOf(Blocks.FURNACE);
+    }
+    private static void stage0(Session s, int now, BlockPos anchor) {
+        var bot = s.bot;
+        var step = Stage0Policy.next(woodPick(bot),stonePick(bot),furnaceReady(s),
+                count(bot,Items.IRON_INGOT) >= ironNeeded(bot),!stage0Needed(bot));
+        if (s.stage != step) {
+            s.stage = step;
+            LOG.info("SB_STAGE0 bot={} step={}",bot.getName().getString(),step);
+        }
+        // Maintain sticks and a real reachable bench, using existing vanilla recipe validation.
+        if (craftStarter(bot)) return;
+        if (table(bot) == null) {
+            var placed = CraftProfessions.stage0Place(bot,Items.CRAFTING_TABLE);
+            if (placed != null) { LOG.info("SB_STAGE0 bot={} placed=crafting_table pos={}",bot.getName().getString(),placed); return; }
+            if (!chooseResource(s,now,anchor,Goal.WOOD)) chooseScout(s,now,anchor);
+            return;
+        }
+        if ((step == Stage0Policy.Step.STONE_TOOLS || step == Stage0Policy.Step.IRON_TOOLS)
+                && count(bot,Items.STICK) < 2) {
+            if (!chooseResource(s,now,anchor,Goal.WOOD)) chooseScout(s,now,anchor);
+            return;
+        }
+        switch (step) {
+            case WOOD -> {
+                if (!chooseResource(s,now,anchor,Goal.WOOD)) chooseScout(s,now,anchor);
+            }
+            case STONE_TOOLS, FURNACE -> {
+                Item output = step == Stage0Policy.Step.STONE_TOOLS ? Items.STONE_PICKAXE : Items.FURNACE;
+                if (step == Stage0Policy.Step.FURNACE && count(bot,Items.FURNACE) > 0) {
+                    var placed = CraftProfessions.stage0Place(bot,Items.FURNACE);
+                    if (placed != null && s.world.getBlockEntity(placed) instanceof AbstractFurnaceBlockEntity furnace) {
+                        s.furnace = placed; s.furnaceEntity = furnace; s.pendingIron = 0;
+                        LOG.info("SB_STAGE0 bot={} placed=furnace pos={}",bot.getName().getString(),placed);
+                    }
+                } else if (CraftProfessions.stage0Craft(bot,output)) {
+                    LOG.info("SB_STAGE0 bot={} crafted={}",bot.getName().getString(),Registries.ITEM.getId(output));
+                } else {
+                    // Existing autonomy deliberately rejects plain stone: no natural/placed provenance port exists.
+                    // Do not silently relabel masonry VERIFIED_NATURAL. Inventory cobble/blackstone/deepslate is usable.
+                    LOG.info("SB_STAGE0 bot={} blocked=natural_stone_provenance_or_materials step={}",bot.getName().getString(),step);
+                    s.next = now + 200;
+                }
+            }
+            case SMELT -> {
+                if (!WorkWalk.reachable(bot,s.furnace) || !ownedOrUntouched(bot,s.furnace)) {
+                    var route = WorkWalk.toInteraction(bot,s.furnace).map(r -> r.restrict(p -> safeWalk(bot,p))).orElse(null);
+                    if (route != null) s.job = new Job(Goal.SCOUT,s.furnace,null,route,now + ACTIVE_DEADLINE);
+                    return;
+                }
+                var furnace = s.furnaceEntity;
+                var output = furnace.getStack(2);
+                if (s.pendingIron > 0 && output.isOf(Items.IRON_INGOT) && !output.hasNbt()) {
+                    int take = Math.min(s.pendingIron,output.getCount());
+                    var collected = output.copy(); collected.setCount(take);
+                    int before = collected.getCount();
+                    bot.getInventory().insertStack(collected);
+                    int moved = before - collected.getCount();
+                    furnace.removeStack(2,moved); s.pendingIron -= moved;
+                    furnace.markDirty(); bot.getInventory().markDirty();
+                    if (moved > 0) LOG.info("SB_STAGE0 bot={} smelted=iron_ingot count={}",bot.getName().getString(),moved);
+                    return;
+                }
+                if (!output.isEmpty() && !output.isOf(Items.IRON_INGOT)) return;
+                if (furnace.getStack(1).isEmpty() && count(bot,Items.COAL) > 0) {
+                    transferOne(bot,Items.COAL,furnace,1);
+                    LOG.info("SB_STAGE0 bot={} furnace=fuel",bot.getName().getString());
+                }
+                if (s.pendingIron == 0 && furnace.getStack(0).isEmpty() && output.isEmpty() && count(bot,Items.RAW_IRON) > 0) {
+                    var recipe = s.world.getRecipeManager().getFirstMatch(net.minecraft.recipe.RecipeType.SMELTING,
+                            new net.minecraft.inventory.SimpleInventory(new ItemStack(Items.RAW_IRON)),s.world).orElse(null);
+                    if (recipe != null && recipe.getOutput(s.world.getRegistryManager()).isOf(Items.IRON_INGOT)) {
+                        transferOne(bot,Items.RAW_IRON,furnace,0); s.pendingIron++;
+                        LOG.info("SB_STAGE0 bot={} furnace=waiting_real_smelt pos={}",bot.getName().getString(),s.furnace);
+                    }
+                }
+                if (count(bot,Items.COAL) == 0 && furnace.getStack(1).isEmpty()) {
+                    if (!chooseResource(s,now,anchor,Goal.FUEL)) chooseScout(s,now,anchor);
+                } else if (s.pendingIron == 0 && count(bot,Items.RAW_IRON) == 0) {
+                    if (!chooseResource(s,now,anchor,Goal.IRON)) chooseScout(s,now,anchor);
+                }
+            }
+            case IRON_TOOLS -> {
+                Item output = !ironPick(bot) ? Items.IRON_PICKAXE : count(bot,Items.IRON_SHOVEL) == 0 ? Items.IRON_SHOVEL : Items.IRON_SWORD;
+                if (CraftProfessions.stage0Craft(bot,output)) {
+                    LOG.info("SB_STAGE0 bot={} crafted={}",bot.getName().getString(),Registries.ITEM.getId(output));
+                    if (!stage0Needed(bot)) LOG.info("SB_STAGE0 bot={} step=COMPLETE",bot.getName().getString());
+                } else if (!chooseResource(s,now,anchor,Goal.WOOD)) chooseScout(s,now,anchor);
+            }
+            case COMPLETE -> { }
+        }
+    }
+    private static void transferOne(ServerPlayerEntity bot, Item item, AbstractFurnaceBlockEntity furnace, int target) {
+        if (!furnace.getStack(target).isEmpty()) return;
+        for (int slot = 0; slot < 36; slot++) {
+            var stack = bot.getInventory().getStack(slot);
+            if (!stack.isOf(item) || stack.hasNbt()) continue;
+            furnace.setStack(target,stack.split(1));
+            furnace.markDirty(); bot.getInventory().markDirty(); return;
+        }
+    }
+
     private static boolean craftStarter(ServerPlayerEntity bot) {
         if (bot.getInventory().getEmptySlot() < 0) return false;
         Item planks = null;
@@ -523,14 +681,14 @@ public final class IndependentAutonomy {
         }
         if (planks != null) {
             int n = count(bot, planks);
-            if (count(bot, Items.CRAFTING_TABLE) == 0 && n >= 4) {
+            if (count(bot, Items.CRAFTING_TABLE) == 0 && table(bot) == null && n >= 4) {
                 return craft(bot, new Identifier("minecraft:crafting_table"), Items.CRAFTING_TABLE, 2,
                         Map.of(0, planks, 1, planks, 2, planks, 3, planks));
             }
             if (count(bot, Items.STICK) < 2 && n >= 2) {
                 return craft(bot, new Identifier("minecraft:stick"), Items.STICK, 2, Map.of(0, planks, 2, planks));
             }
-            if (count(bot, Items.CRAFTING_TABLE) > 0 && count(bot, Items.STICK) >= 2 && n >= 3) {
+            if (!woodPick(bot) && !stonePick(bot) && count(bot, Items.STICK) >= 2 && n >= 3) {
                 return craft(bot, new Identifier("minecraft:wooden_pickaxe"), Items.WOODEN_PICKAXE, 3,
                         Map.of(0, planks, 1, planks, 2, planks, 4, Items.STICK, 7, Items.STICK));
             }
@@ -558,6 +716,7 @@ public final class IndependentAutonomy {
     }
 
     private static boolean craft(ServerPlayerEntity bot, Identifier id, Item output, int size, Map<Integer, Item> layout) {
+        if (size == 3 && table(bot) == null) return false;
         var world = bot.getServerWorld();
         var inventory = bot.getInventory();
         int empty = inventory.getEmptySlot();
@@ -588,6 +747,7 @@ public final class IndependentAutonomy {
         }
         inventory.setStack(empty, result);
         inventory.markDirty();
+        if (stage0Needed(bot)) LOG.info("SB_STAGE0 bot={} crafted={}",bot.getName().getString(),id);
         LOG.info("BOT_AUTONOMY crafted {} {}", bot.getName().getString(), id);
         return true;
     }

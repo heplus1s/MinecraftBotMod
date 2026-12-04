@@ -74,9 +74,15 @@ final class HiredStandby {
             }
         });
     }
+    static void yieldMotion(ServerPlayerEntity bot) {
+        var stands = STATES.get(bot.getServer());
+        var stand = stands == null ? null : stands.get(bot.getUuid());
+        if (stand != null) stand.stop(); // retain the consumed one-approach session marker
+    }
     private static boolean busy(ServerPlayerEntity bot) {
         var server = bot.getServer(); var id = bot.getUuid();
-        return !bot.isAlive() || bot.hasVehicle() || bot.isSleeping() || ResidentSurvival.mustSuspend(bot)
+        return AdvancedPriorities.level(bot) != dev.societybots.core.AdvancedArbitration.Level.HIRED_STANDBY
+            || !bot.isAlive() || bot.hasVehicle() || bot.isSleeping() || ResidentSurvival.mustSuspend(bot)
             || ResidentSurvival.busy(server, id) || assigned(server, id)
             || LiveBuyout.locked(server, id) || LiveRedemption.locked(server, id);
     }

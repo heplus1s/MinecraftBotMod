@@ -164,7 +164,7 @@ final class WorkAssignments {
             done(w,"工单过期、玩家离线或人员权限已变化。"); return false;
         }
         reconcilePickups(w);
-        boolean survival=ResidentSurvival.mustSuspend(w.bot) || ResidentSurvival.busy(world.getServer(),w.bot.getUuid());
+        boolean survival=AdvancedPriorities.survival(w.bot) || ResidentSurvival.busy(world.getServer(),w.bot.getUuid());
         if(survival || offShift(w)) {
             if(!w.resting) {
                 w.resting=true;
@@ -220,7 +220,7 @@ final class WorkAssignments {
                         w.stop();
                         return;
                     }
-                    if(offShift(w) || ResidentSurvival.mustSuspend(w.bot)) return;
+                    if(offShift(w) || AdvancedPriorities.survival(w.bot)) return;
                     var choice=choices.get(answer.orElse(""));
                     if(choice==null) { w.idle++; w.next=world.getTime()+40; w.record("动作模型没返回有效步骤，未执行。"); return; }
                     w.attempts++;

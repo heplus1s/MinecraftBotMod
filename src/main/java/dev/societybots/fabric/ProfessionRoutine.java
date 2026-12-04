@@ -222,7 +222,7 @@ final class ProfessionRoutine {
     }
     private static boolean busy(MinecraftServer server,ServerPlayerEntity bot) {
         var id=bot.getUuid();
-        return ResidentSurvival.mustSuspend(bot) || ResidentSurvival.busy(server,id) || ProfessionActions.busy(server,id)
+        return AdvancedPriorities.survival(bot) || ResidentSurvival.busy(server,id) || ProfessionActions.busy(server,id)
                 || WorkAssignments.busy(server,id) || LiveWork.busy(server,id) || ConstructionWork.busy(server,id)
                 || MilitaryWork.busy(server,id) || LiveHiring.negotiating(server,id) || LiveBuyout.locked(server,id)
                 || LiveRedemption.locked(server,id);

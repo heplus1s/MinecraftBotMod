@@ -650,7 +650,7 @@ final class ProfessionActions {
                                        var12.getOverworld().getTime() + 2400L
                                     );
                                     if (var7) {
-                                       return !var21.drafts.containsKey(var0.getUuid()) && !ResidentSurvival.mustSuspend(var13)
+                                       return !var21.drafts.containsKey(var0.getUuid()) && !AdvancedPriorities.survival(var13)
                                           ? activate(var21, var24, true)
                                           : "暂不启动日常";
                                     } else if (var8) {
@@ -877,7 +877,7 @@ final class ProfessionActions {
             var0.checkRights = var4 + 20L;
          }
 
-         boolean var6 = ResidentSurvival.mustSuspend(var2) || ResidentSurvival.busy(var3.getServer(), var2.getUuid());
+         boolean var6 = AdvancedPriorities.survival(var2) || ResidentSurvival.busy(var3.getServer(), var2.getUuid());
          if (!var6 && !offShift(var0)) {
             if (var0.resting) {
                ResidentBreaks.interrupt(var3.getServer(), var2.getUuid());
@@ -945,7 +945,7 @@ final class ProfessionActions {
                                  if (var0.waiting && var0.version == var10 && var8x != null && var8x.jobs.get(var2.getUuid()) == var0) {
                                     var0.waiting = false;
                                     var0.next = var3.getTime() + 20L;
-                                    if (authorized(var0) && !offShift(var0) && !ResidentSurvival.mustSuspend(var2) && inside(var0, var8)) {
+                                    if (authorized(var0) && !offShift(var0) && !AdvancedPriorities.survival(var2) && inside(var0, var8)) {
                                        String var9x = var7x.orElse("");
                                        if (!var9.containsKey(var9x)) {
                                           var9x = (String)var9.keySet().iterator().next();
@@ -966,7 +966,7 @@ final class ProfessionActions {
                            }
 
                            return true;
-                        } else if (authorized(var0) && !ResidentSurvival.mustSuspend(var2)) {
+                        } else if (authorized(var0) && !AdvancedPriorities.survival(var2)) {
                            var0.attempts++;
                            doStep(var0, var8, (String)var9.keySet().iterator().next());
                            return true;

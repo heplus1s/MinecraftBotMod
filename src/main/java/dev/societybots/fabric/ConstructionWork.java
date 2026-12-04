@@ -376,7 +376,7 @@ final class ConstructionWork {
       } else {
          long var1 = var0.world.getTime();
          if (var1 < var0.expires && connected(var0)) {
-            boolean var3 = ResidentSurvival.mustSuspend(var0.bot) || ResidentSurvival.busy(var0.world.getServer(), var0.bot.getUuid());
+            boolean var3 = AdvancedPriorities.survival(var0.bot) || ResidentSurvival.busy(var0.world.getServer(), var0.bot.getUuid());
             if (!var3 && !offShift(var0)) {
                if (var0.resting) {
                   var0.resting = false;
@@ -433,7 +433,7 @@ final class ConstructionWork {
                                  var0.asked = false;
                                  if (!connected(var0) || !allowed(var0, var4) || !authorized(var0)) {
                                     finish(var0, "权限已变化。");
-                                 } else if (!offShift(var0) && !ResidentSurvival.mustSuspend(var0.bot)) {
+                                 } else if (!offShift(var0) && !AdvancedPriorities.survival(var0.bot)) {
                                     String var5x;
                                     switch ((var5x = var4x.orElse("")).hashCode()) {
                                        case 106748167:

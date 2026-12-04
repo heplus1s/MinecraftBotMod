@@ -378,7 +378,7 @@ final class MilitaryWork {
                   var0.waiting = false;
                   if (!connected(var0) || !authority(var0)) {
                      var0.stop();
-                  } else if (!waitForNightPay(var0, var0.world.getTime()) && !ResidentSurvival.mustSuspend(var0.officer)) {
+                  } else if (!waitForNightPay(var0, var0.world.getTime()) && !AdvancedPriorities.survival(var0.officer)) {
                      String var8x = var7.orElse("");
                      if (var8x.equals("wait")) {
                         var0.next = var0.world.getTime() + 300L;
@@ -478,7 +478,7 @@ final class MilitaryWork {
                }
 
                return true;
-            } else if (!ResidentSurvival.mustSuspend(var0.officer) && !ResidentSurvival.busy(var0.world.getServer(), var0.officer.getUuid())) {
+            } else if (!AdvancedPriorities.survival(var0.officer) && !ResidentSurvival.busy(var0.world.getServer(), var0.officer.getUuid())) {
                if (var0.survivalPaused) {
                   var0.survivalPaused = false;
                   var0.record("生存条件恢复，重新检查据点任务。");
@@ -617,7 +617,7 @@ final class MilitaryWork {
                                                 var0.waiting = false;
                                                 if (!connected(var0) || !authority(var0)) {
                                                    var0.stop();
-                                                } else if (!waitForNightPay(var0, var0.world.getTime()) && !ResidentSurvival.mustSuspend(var0.officer)) {
+                                                } else if (!waitForNightPay(var0, var0.world.getTime()) && !AdvancedPriorities.survival(var0.officer)) {
                                                    String var5;
                                                    switch ((var5 = var4x.orElse("")).hashCode()) {
                                                       case -1961140087:

@@ -159,7 +159,8 @@ public final class VillageSettlements extends PersistentState {
          SCAN.put(var0, var3 + 1);
          ServerPlayerEntity var4 = (ServerPlayerEntity)var2.get(Math.floorMod(var3, var2.size()));
          UUID var5 = var4.getUuid();
-         if (!BlueprintProjects.explicitBusy(var1, var5) && !ResidentSurvival.mustSuspend(var4)) {
+         if (!BlueprintProjects.explicitBusy(var1, var5)
+               && AdvancedPriorities.level(var4) == dev.societybots.core.AdvancedArbitration.Level.FREE_AUTONOMY) {
             VillageSettlements var6 = get(var0);
             VillageSettlements.Town var7 = var6.towns.get(var5);
             boolean var8 = LightBuyerAccess.liveIndependent(var4);
@@ -2181,7 +2182,8 @@ public final class VillageSettlements extends PersistentState {
                      && var3.getServerWorld() == var0
                      && !BlueprintProjects.explicitBusy(var2, (UUID)var2x.getKey())
                      && !ProfessionActions.busy(var2, (UUID)var2x.getKey())
-                     && !ResidentSurvival.busy(var2, (UUID)var2x.getKey())) {
+                     && !ResidentSurvival.busy(var2, (UUID)var2x.getKey())
+                     && AdvancedPriorities.level(var3) == dev.societybots.core.AdvancedArbitration.Level.FREE_AUTONOMY) {
                      WorkWalk.Result result = var4.tick();
                      if (result == WorkWalk.Result.MOVING) return false;
                      if (result == WorkWalk.Result.BLOCKED) IndependentAutonomy.buildingPathFailed(var3);
