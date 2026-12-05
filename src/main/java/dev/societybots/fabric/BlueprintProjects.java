@@ -743,7 +743,7 @@ public final class BlueprintProjects extends PersistentState {
 
                   for (BlockPos var9 : BlockPos.iterate(var5.add(-1, -1, -1), var5.add(1, 2, 1))) {
                      Integer var11 = var3.positions.get(var9);
-                     if (var11 != null && !var3.done.get(var11) && var9.getY() <= var6 + 1 && var7.intersects(new Box(var9))) {
+                     if (var11 != null && !var3.done.get(var11) && var9.getY() == var6 && var7.intersects(new Box(var9))) {
                         var8 = true;
                         break;
                      }
