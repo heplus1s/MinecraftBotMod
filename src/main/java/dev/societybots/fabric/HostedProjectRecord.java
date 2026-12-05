@@ -3,7 +3,7 @@ import java.math.BigInteger;
 import java.util.UUID;
 import net.minecraft.nbt.NbtCompound;
 /** Durable companion receipt identity; runtime readiness is deliberately revalidated. */
-record HostedProjectRecord(UUID project,UUID owner,UUID foreman,UUID employment,String escrow,BigInteger amount,String currency,boolean cancelled,long expiresAtTick) {
+record HostedProjectRecord(UUID project,UUID owner,UUID foreman,UUID contract,String escrow,BigInteger amount,String currency,boolean cancelled,long expiresAtTick) {
  HostedProjectRecord {
   if(expiresAtTick<=0||!escrow.equals("botmod:project:"+project)||amount.signum()<=0||amount.bitLength()>63||!currency.matches("[a-z0-9_]{1,32}")) throw new IllegalArgumentException("invalid hosted receipt");
  }

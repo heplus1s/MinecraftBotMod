@@ -1,16 +1,19 @@
 package dev.societybots.fabric;
 import java.util.*;
+import java.math.BigInteger;
+import java.io.IOException;
 import dev.societybots.core.OldHousePolicy;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.nbt.*;
 import net.minecraft.world.PersistentState;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.text.Text;
-/** Durable offers; no blocks are removed. LandMod alone decides deed eligibility. */
+/** Durable paid offers; LandMod authorizes the final peaceful deed transfer. */
 final class OldHomeSales extends PersistentState {
  record Offer(UUID id,UUID owner,BlockPos min,BlockPos max,int tier,String status) {}
  final Map<UUID,Offer> offers = new LinkedHashMap<>();
+ final Map<UUID,OldHomeSettlement.Payment> payments = new LinkedHashMap<>();
  static OldHomeSales get(ServerWorld world) { return world.getPersistentStateManager().getOrCreate(OldHomeSales::read,OldHomeSales::new,"societybots_old_home_sales"); }
  static void remember(ServerWorld world,UUID owner,int tier,List<BlueprintCatalog.Cell> cells) {
   if(cells.isEmpty()) return;
@@ -29,6 +32,10 @@ final class OldHomeSales extends PersistentState {
  }
  static void tick(ServerWorld world) {
   var state=get(world);
+  for(var id:List.copyOf(state.payments.keySet())) {
+   var o=state.offers.get(id);
+   if(o!=null) state.recover(world,o);
+  }
   for(var o:List.copyOf(state.offers.values())) if(o.status().equals("UPGRADE_PENDING") && VillageSettlements.settledHome(world,o.owner())!=null) completed(world,o.owner());
  }
  static boolean sharesCurrent(ServerWorld world,Offer o) { return VillageSettlements.currentHomeUsesChunk(world,o.owner(),o.min().getX()>>4,o.min().getZ()>>4); }
@@ -40,30 +47,97 @@ final class OldHomeSales extends PersistentState {
  static String list(ServerPlayerEntity owner,UUID id) {
   var state=get(owner.getServerWorld()); var o=state.offers.get(id);
   if(o==null||!o.owner().equals(owner.getUuid())||o.status().equals("SOLD")||o.status().equals("UPGRADE_PENDING")) return "NO_ELIGIBLE_OLD_HOME";
-  String status=!single(o)?"NOT_SINGLE_CHUNK":o.tier()>1?"NOT_LOW_LEVEL":sharesCurrent(owner.getServerWorld(),o)?"CURRENT_HOME_SHARES_CHUNK":"LISTED"; state.update(o,status); return status;
+  if(state.payments.containsKey(id)) return "SETTLEMENT_EXISTS:"+state.payments.get(id).phase();
+  if(o.status().equals("SETTLEMENT_INVALID")) return "SETTLEMENT_INVALID";
+  String status=eligibility(owner.getServerWorld(),o); if(status.equals("OK")) status="LISTED";
+  state.update(o,status); return status;
  }
- // Buyer explicitly accepts an owner-listed offer. No invented price/payment API.
+ static String eligibility(ServerWorld world,Offer o) {
+  if(!single(o)) return "NOT_SINGLE_CHUNK";
+  if(o.tier()<0||o.tier()>1) return "NOT_LOW_LEVEL";
+  if(sharesCurrent(world,o)) return "CURRENT_HOME_SHARES_CHUNK";
+  try {
+   if(VillageLandPurchases.homesteadChunk(world,o.owner(),o.min().getX()>>4,o.min().getZ()>>4)) return "CONTIGUOUS_HOMESTEAD";
+  } catch(IOException|RuntimeException unavailable) { return "API_UNAVAILABLE_OR_UNCERTAIN"; }
+  return OldHomeDeeds.check(world.getServer(),world.getRegistryKey().getValue().toString(),o.owner(),o.min().getX()>>4,o.min().getZ()>>4);
+ }
+ // Buyer explicitly accepts an owner-listed offer at the existing single-chunk claim price.
  static String accept(ServerPlayerEntity buyer,UUID id) {
   var world=buyer.getServerWorld(); var state=get(world); var o=state.offers.get(id);
+  var payment=state.payments.get(id);
+  if(o!=null&&payment!=null) return payment.buyer().equals(buyer.getUuid())?state.recover(world,o):"SETTLEMENT_LOCKED";
   if(o==null||!o.status().equals("LISTED")||o.owner().equals(buyer.getUuid())) return "NOT_LISTED";
-  if(!single(o)) { state.update(o,"NOT_SINGLE_CHUNK"); return "NOT_SINGLE_CHUNK"; }
-  if(sharesCurrent(world,o)) { state.update(o,"CURRENT_HOME_SHARES_CHUNK"); return "CURRENT_HOME_SHARES_CHUNK"; }
-  String result;
+  String blocked=eligibility(world,o);
+  if(!blocked.equals("OK")) { state.update(o,blocked); return blocked; }
+  BigInteger amount;
   try {
-   var api=Class.forName("dev.jdguo.land.api.LandApi");
-   Object reply=api.getMethod("transferIndependentSingleChunkPeaceful",net.minecraft.server.MinecraftServer.class,UUID.class,UUID.class,UUID.class,String.class,String.class,int.class,int.class,String.class)
-    .invoke(null,world.getServer(),o.owner(),o.owner(),buyer.getUuid(),buyer.getGameProfile().getName(),world.getRegistryKey().getValue().toString(),o.min().getX()>>4,o.min().getZ()>>4,"botmod:old-home:"+id);
-   // ClaimMap.Result is deliberately inspected, never assumed successful from a non-null reply.
-   result=String.valueOf(reply);
-   boolean success = buyer.getUuid().equals(WarLandBridge.recordedOwner(world.getServer(),world.getRegistryKey().getValue().toString(),o.min().getX()>>4,o.min().getZ()>>4));
-   result=success?"SOLD":"BLOCKED:"+result;
-  } catch(ReflectiveOperationException|LinkageError unavailable) { result="API_UNAVAILABLE_OR_UNCERTAIN"; }
-  state.update(o,result); return result;
+   amount=ClaimPrices.singleChunk(ClaimPrices.settings(FabricLoader.getInstance().getConfigDir()));
+  } catch(IOException|RuntimeException invalid) { return "PRICE_UNAVAILABLE"; }
+  String result=OldHomeSettlement.sell(id,o.owner(),buyer.getUuid(),amount,()->eligibility(world,o),
+   ()->OldHomeDeeds.transfer(world.getServer(),world.getRegistryKey().getValue().toString(),o.owner(),buyer.getUuid(),buyer.getGameProfile().getName(),o.min().getX()>>4,o.min().getZ()>>4,id),
+   phase->state.checkpoint(world,o,buyer.getUuid(),amount,phase));
+  if(result.equals("SOLD")) return state.sold(world,o);
+  // A failed/unconfirmed debit leaves the offer and seller bindings unchanged.
+  if(!result.equals("PAYMENT_FAILED")&&!result.equals("PAYMENT_UNCERTAIN")) state.update(o,result);
+  return result;
+ }
+ void checkpoint(ServerWorld world,Offer o,UUID buyer,BigInteger amount,OldHomeSettlement.Phase phase) {
+  if(phase==null) payments.remove(o.id());
+  else payments.put(o.id(),new OldHomeSettlement.Payment(buyer,amount,phase));
+  markDirty();
+  // Journal the parties/price before payment, deed or refund; retain uncertain operations.
+  world.getPersistentStateManager().save();
+ }
+ String recover(ServerWorld world,Offer o) {
+  var payment=payments.get(o.id());
+  if(payment.phase()==OldHomeSettlement.Phase.PAYING) {
+   var receipt=OldHomePayments.receipt(OldHomeSettlement.payRef(o.id()));
+   if(receipt==OldHomePayments.Result.UNKNOWN) return "PAYMENT_UNCERTAIN";
+   if(receipt==OldHomePayments.Result.FAILED) { checkpoint(world,o,payment.buyer(),payment.amount(),null); return "PAYMENT_FAILED"; }
+   checkpoint(world,o,payment.buyer(),payment.amount(),OldHomeSettlement.Phase.PAID);
+   payment=payments.get(o.id());
+  }
+  if(payment.phase()==OldHomeSettlement.Phase.SOLD) return sold(world,o);
+  if(payment.phase()==OldHomeSettlement.Phase.REFUNDED) {
+   if(!o.status().equals("LAND_FAILED_REFUNDED")) update(o,"LAND_FAILED_REFUNDED");
+   return "LAND_FAILED_REFUNDED";
+  }
+  if(payment.phase()==OldHomeSettlement.Phase.PAID) {
+   if(OldHomeDeeds.confirmed(world.getServer(),world.getRegistryKey().getValue().toString(),payment.buyer(),o.min().getX()>>4,o.min().getZ()>>4)) {
+    checkpoint(world,o,payment.buyer(),payment.amount(),OldHomeSettlement.Phase.SOLD); return sold(world,o);
+   }
+   checkpoint(world,o,payment.buyer(),payment.amount(),OldHomeSettlement.Phase.REFUND_PENDING);
+  }
+  var terms=payment;
+  String result=OldHomeSettlement.refund(o.id(),o.owner(),terms.buyer(),terms.amount(),phase->checkpoint(world,o,terms.buyer(),terms.amount(),phase));
+  update(o,result); return result;
+ }
+ String sold(ServerWorld world,Offer o) {
+  update(o,"SOLD");
+  try {
+   TerritorialWorkInvalidation.invalidate(world,o.owner(),new net.minecraft.util.math.ChunkPos(o.min()));
+   payments.remove(o.id()); markDirty(); world.getPersistentStateManager().save();
+   return "SOLD";
+  } catch(IOException|RuntimeException failure) {
+   org.slf4j.LoggerFactory.getLogger("SocietyBots").warn("SB_OLD_HOME sold deed awaits seller binding cleanup id={}",o.id(),failure);
+   return "SOLD_CLEANUP_PENDING";
+  }
+ }
+ String settlementStatus(UUID id) {
+  var payment=payments.get(id); return payment==null?"": " payment="+payment.phase()+" price="+payment.amount()+" note";
  }
  public NbtCompound writeNbt(NbtCompound nbt) {
-  var rows=new NbtList(); for(var o:offers.values()) { var row=new NbtCompound(); row.putUuid("id",o.id()); row.putUuid("owner",o.owner()); row.putLong("min",o.min().asLong()); row.putLong("max",o.max().asLong()); row.putInt("tier",o.tier()); row.putString("status",o.status()); rows.add(row); } nbt.put("offers",rows); return nbt;
+  var rows=new NbtList(); for(var o:offers.values()) { var row=new NbtCompound(); row.putUuid("id",o.id()); row.putUuid("owner",o.owner()); row.putLong("min",o.min().asLong()); row.putLong("max",o.max().asLong()); row.putInt("tier",o.tier()); row.putString("status",o.status());
+   var payment=payments.get(o.id()); if(payment!=null) { row.putUuid("buyer",payment.buyer()); row.putString("price",payment.amount().toString()); row.putString("paymentPhase",payment.phase().name()); }
+   rows.add(row); } nbt.put("offers",rows); return nbt;
  }
  static OldHomeSales read(NbtCompound nbt) {
-  var state=new OldHomeSales(); var rows=nbt.getList("offers",10); for(int i=0;i<rows.size();i++) try { var r=rows.getCompound(i); var id=r.getUuid("id"); state.offers.put(id,new Offer(id,r.getUuid("owner"),BlockPos.fromLong(r.getLong("min")),BlockPos.fromLong(r.getLong("max")),r.getInt("tier"),r.getString("status"))); } catch(RuntimeException invalid) { org.slf4j.LoggerFactory.getLogger("SocietyBots").warn("SB_OLD_HOME invalid saved offer",invalid); } return state;
+  var state=new OldHomeSales(); var rows=nbt.getList("offers",10); for(int i=0;i<rows.size();i++) try { var r=rows.getCompound(i); var id=r.getUuid("id"); state.offers.put(id,new Offer(id,r.getUuid("owner"),BlockPos.fromLong(r.getLong("min")),BlockPos.fromLong(r.getLong("max")),r.getInt("tier"),r.getString("status")));
+   if(r.containsUuid("buyer")) state.payments.put(id,new OldHomeSettlement.Payment(r.getUuid("buyer"),new BigInteger(r.getString("price")),OldHomeSettlement.Phase.valueOf(r.getString("paymentPhase"))));
+  } catch(RuntimeException invalid) {
+   var row=rows.getCompound(i);
+   if(row.containsUuid("id")) { var existing=state.offers.get(row.getUuid("id")); if(existing!=null) state.update(existing,"SETTLEMENT_INVALID"); }
+   org.slf4j.LoggerFactory.getLogger("SocietyBots").warn("SB_OLD_HOME invalid saved offer",invalid);
+  } return state;
  }
 }

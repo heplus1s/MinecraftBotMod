@@ -31,8 +31,11 @@ final class ContractCompanions {
   } catch(ReflectiveOperationException|LinkageError e) { log(id,"SETTLEMENT_UNAVAILABLE_OR_UNCERTAIN"); }
  }
  static boolean grant(ServerWorld world,String id,UUID owner,UUID worker,BlockPos min,BlockPos max) {
+  return grant(world.getServer(),world.getRegistryKey().getValue().toString(),world.getTime()+24000,id,owner,worker,min,max);
+ }
+ static boolean grant(MinecraftServer server,String dimension,long expiresAtTick,String id,UUID owner,UUID worker,BlockPos min,BlockPos max) {
   try { return Boolean.TRUE.equals(land().getMethod("grantConstructionPermit",MinecraftServer.class,String.class,UUID.class,UUID.class,String.class,BlockPos.class,BlockPos.class,long.class,String.class)
-   .invoke(null,world.getServer(),id,owner,worker,world.getRegistryKey().getValue().toString(),min,max,world.getTime()+24000,id)); }
+   .invoke(null,server,id,owner,worker,dimension,min,max,expiresAtTick,id)); }
   catch(ReflectiveOperationException|LinkageError e) { return false; }
  }
  static boolean revoke(MinecraftServer server,String id,String reason) {

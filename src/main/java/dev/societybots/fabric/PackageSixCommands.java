@@ -12,7 +12,7 @@ final class PackageSixCommands {
   BlueprintProjects.installHosting();
   net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT.register((dispatcher,registry,environment)-> {
    var homes=literal("oldhome")
-    .then(literal("status").executes(c->{ var player=c.getSource().getPlayerOrThrow(); for(var o:OldHomeSales.get(player.getServerWorld()).offers.values()) if(o.owner().equals(player.getUuid())) c.getSource().sendFeedback(()->Text.literal(o.id()+" "+o.status()+" probability=0.25"),false); return 1; }))
+    .then(literal("status").executes(c->{ var player=c.getSource().getPlayerOrThrow(); var state=OldHomeSales.get(player.getServerWorld()); for(var o:state.offers.values()) if(o.owner().equals(player.getUuid())) c.getSource().sendFeedback(()->Text.literal(o.id()+" "+o.status()+state.settlementStatus(o.id())+" probability=0.25"),false); return 1; }))
     .then(literal("offer").then(argument("id",StringArgumentType.word()).executes(c->{ var player=c.getSource().getPlayerOrThrow(); String result=OldHomeSales.list(player,UUID.fromString(StringArgumentType.getString(c,"id"))); c.getSource().sendFeedback(()->Text.literal(result),false); return 1; })))
     .then(literal("accept").then(argument("id",StringArgumentType.word()).executes(c->{ String result=OldHomeSales.accept(c.getSource().getPlayerOrThrow(),UUID.fromString(StringArgumentType.getString(c,"id"))); c.getSource().sendFeedback(()->Text.literal(result),false); return 1; })));
    var project=literal("project")
@@ -26,9 +26,7 @@ final class PackageSixCommands {
      .then(argument("amount",LongArgumentType.longArg(1))
      .then(argument("currency",StringArgumentType.word()).executes(c->{
       var owner=c.getSource().getPlayerOrThrow(); var foreman=EntityArgumentType.getPlayer(c,"foreman");
-      var contract=ConstructionWork.foremanContract(owner,foreman);
-      if(contract==null) { c.getSource().sendError(Text.literal("无有效工头合同")); return 0; }
-      try { BlueprintProjects.direct(owner,foreman,contract,StringArgumentType.getString(c,"template"),BlockPosArgumentType.getLoadedBlockPos(c,"origin"),BlockPosArgumentType.getLoadedBlockPos(c,"warehouse"),BlockPosArgumentType.getLoadedBlockPos(c,"staging"),java.math.BigInteger.valueOf(LongArgumentType.getLong(c,"amount")),StringArgumentType.getString(c,"currency")); return 1; }
+      try { var contract=BlueprintProjects.hostingContract(owner,foreman); BlueprintProjects.direct(owner,foreman,contract,StringArgumentType.getString(c,"template"),BlockPosArgumentType.getLoadedBlockPos(c,"origin"),BlockPosArgumentType.getLoadedBlockPos(c,"warehouse"),BlockPosArgumentType.getLoadedBlockPos(c,"staging"),java.math.BigInteger.valueOf(LongArgumentType.getLong(c,"amount")),StringArgumentType.getString(c,"currency")); return 1; }
       catch(IllegalArgumentException refused) { c.getSource().sendError(Text.literal("未开工："+refused.getMessage())); return 0; }
      })))))))));
    dispatcher.register(literal("botmod").then(homes).then(project));

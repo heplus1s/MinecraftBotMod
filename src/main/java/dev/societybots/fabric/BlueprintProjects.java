@@ -73,7 +73,7 @@ public final class BlueprintProjects extends PersistentState {
          return true;
       } else if (!ConstructionWork.busy(var8, var1.getUuid()) && !WorkAssignments.busy(var8, var1.getUuid()) && !LiveWork.busy(var8, var1.getUuid())) {
          if (BlueprintCatalog.load().containsKey(var3)) {
-            try { direct(var0,var1,var2,var3,var4,var5,var6,java.math.BigInteger.valueOf(BlueprintCatalog.load().get(var3).blockCount()),"note"); }
+            try { direct(var0,var1,hostingContract(var0,var1),var3,var4,var5,var6,java.math.BigInteger.valueOf(BlueprintCatalog.load().get(var3).blockCount()),"note"); }
             catch (IllegalArgumentException refused) { say(var0,var1.getGameProfile().getName(),"未开工："+refused.getMessage()); }
             return true;
          }
@@ -119,11 +119,27 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
-
+   static UUID hostingContract(ServerPlayerEntity owner,ServerPlayerEntity foreman) {
+      requireHostedParties(owner,foreman);
+      var server=owner.getServer(); var id=foreman.getUuid();
+      return HostedContractPolicy.create(SocietyBotsMod.isRegisteredOrdinary(foreman),LightBuyerAccess.independent(server,id),LiveNobility.mayLead(server,id),explicitBusy(server,id));
+   }
+   private static void requireHostedParties(ServerPlayerEntity owner,ServerPlayerEntity foreman) {
+      if (!LiveHiring.human(owner) || !owner.isAlive() || owner.isSpectator()) throw new IllegalArgumentException("托管业主须为在场的真人玩家");
+      if (foreman==null || !foreman.isAlive() || foreman.isSpectator() || owner.getUuid().equals(foreman.getUuid()) || owner.getServerWorld()!=foreman.getServerWorld())
+         throw new IllegalArgumentException("承包人须为同维度在场的另一位居民或领主");
+   }
+   private static boolean eligibleHostedContractor(ServerWorld world,ServerPlayerEntity foreman,UUID ownProject) {
+      if(foreman==null || !foreman.isAlive() || foreman.isSpectator()) return false;
+      var server=world.getServer(); var id=foreman.getUuid();
+      return HostedContractPolicy.eligible(SocietyBotsMod.isRegisteredOrdinary(foreman),LightBuyerAccess.independent(server,id),LiveNobility.mayLead(server,id),explicitBusy(server,id,ownProject));
+   }
    static void direct(ServerPlayerEntity owner,ServerPlayerEntity foreman,UUID contract,String template,BlockPos origin,BlockPos warehouse,BlockPos staging,java.math.BigInteger amount,String currency) {
-      if (!LiveHiring.human(owner) || owner.isSpectator() || !contract.equals(ConstructionWork.foremanContract(owner,foreman)) || amount.signum()<=0 || amount.bitLength()>63 || !currency.matches("[a-z0-9_]{1,32}")) throw new IllegalArgumentException("无有效工头合同或托管金额");
+      requireHostedParties(owner,foreman);
+      if (contract==null || amount==null || amount.signum()<=0 || amount.bitLength()>63 || currency==null || !currency.matches("[a-z0-9_]{1,32}")) throw new IllegalArgumentException("无有效托管订单标识或托管金额");
+      var server=owner.getServer(); var contractor=foreman.getUuid();
+      HostedContractPolicy.requireEligible(SocietyBotsMod.isRegisteredOrdinary(foreman),LightBuyerAccess.independent(server,contractor),LiveNobility.mayLead(server,contractor),explicitBusy(server,contractor));
       if (warehouse.equals(staging) || !warehouse.isWithinDistance(staging,24.0) || !origin.isWithinDistance(staging,24.0)) throw new IllegalArgumentException("仓库与工地料箱须不同且在24格范围内");
-      if (explicitBusy(owner.getServer(),foreman.getUuid())) throw new IllegalArgumentException("工头已有工单");
       var world=owner.getServerWorld();
       var catalog=BlueprintCatalog.load();
       if(!catalog.containsKey(template)) throw new IllegalArgumentException("目录中没有该蓝图");
@@ -135,7 +151,9 @@ public final class BlueprintProjects extends PersistentState {
       project.expiresAtTick=world.getTime()+168000L;
       if(project.crew.size()<2) { get(world).projects.remove(project.id); get(world).markDirty(); throw new IllegalArgumentException("至少需要两名同一归属的空闲轻量工人，未冻结托管款"); }
       get(world).markDirty();
+      world.getPersistentStateManager().save();
       ContractCompanions.log(project.escrow,"PREPARING");
+      hostedTick(world,project);
    }
    static void installHosting() {
       ContractCompanions.install();
@@ -154,15 +172,21 @@ public final class BlueprintProjects extends PersistentState {
    private static boolean liveHostedContract(ServerWorld world,Project p) {
       var owner=world.getServer().getPlayerManager().getPlayer(p.employer);
       var foreman=world.getServer().getPlayerManager().getPlayer(p.foreman);
-      return owner!=null && foreman!=null && owner.getServerWorld()==world && foreman.getServerWorld()==world
-         && p.contract.equals(ConstructionWork.foremanContract(owner,foreman));
+      return p.contract!=null && !p.employer.equals(p.foreman) && p.escrow.equals("botmod:project:"+p.id)
+         && !p.cancelled && world.getTime()<p.expiresAtTick
+         && owner!=null && LiveHiring.human(owner) && owner.isAlive() && !owner.isSpectator()
+         && owner.getServerWorld()==world && foreman!=null && foreman.getServerWorld()==world
+         && eligibleHostedContractor(world,foreman,p.id);
    }
    private static String permitId(Project p,UUID worker) { return p.escrow+":permit:"+worker; }
    private static void hostedTick(ServerWorld world,Project p) {
       if(p.finished() && !p.cancelled && "RELEASED".equals(p.hostState)) return;
       if(territoryRevoked(world,p) || !p.finished() && world.getTime()>=p.expiresAtTick) p.cancelled=true;
       var owner=world.getServer().getPlayerManager().getPlayer(p.employer); var foreman=world.getServer().getPlayerManager().getPlayer(p.foreman);
-      if(owner!=null && foreman!=null && !p.contract.equals(ConstructionWork.foremanContract(owner,foreman))) p.cancelled=true;
+      if(!p.finished()) {
+         if(owner!=null && (!LiveHiring.human(owner) || !owner.isAlive() || owner.isSpectator())) p.cancelled=true;
+         if(foreman!=null && !eligibleHostedContractor(world,foreman,p.id)) p.cancelled=true;
+      }
       String state=ContractCompanions.escrow(p.escrow);
       if(p.cancelled || p.finished()) {
          boolean revoked=true;
@@ -177,7 +201,7 @@ public final class BlueprintProjects extends PersistentState {
             if(p.cancelled) get(world).projects.remove(p.id);
          } else p.hostState="SETTLEMENT_PENDING";
       } else {
-         if("NONE".equals(state)) {
+         if("NONE".equals(state) && liveHostedContract(world,p)) {
             ContractCompanions.freeze(p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount),p.escrow);
             state=ContractCompanions.escrow(p.escrow);
          }
@@ -416,13 +440,17 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    static boolean explicitBusy(MinecraftServer var0, UUID var1) {
+      return explicitBusy(var0,var1,null);
+   }
+
+   private static boolean explicitBusy(MinecraftServer var0, UUID var1, UUID ownProject) {
       if (!PLANNING.getOrDefault(var0, Set.of()).contains(var1)
          && !ConstructionWork.busy(var0, var1)
          && !WorkAssignments.busy(var0, var1)
          && !LiveWork.busy(var0, var1)
          && !MilitaryWork.busy(var0, var1)) {
          for (ServerWorld var2 : var0.getWorlds()) {
-            if (get(var2).projects.values().stream().anyMatch(var1x -> !var1x.finished() && !var1x.autonomous && var1x.foreman.equals(var1) && exists(var2, var1x.id))) {
+            if (get(var2).projects.values().stream().anyMatch(var1x -> !var1x.id.equals(ownProject) && !var1x.cancelled && !var1x.finished() && !var1x.autonomous && var1x.foreman.equals(var1) && (var1x.hosted || exists(var2, var1x.id)))) {
                return true;
             }
          }
@@ -678,7 +706,8 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    private static boolean scope(ServerWorld var0, BlueprintProjects.Project var1) {
-      if (var1.cancelled || var1.hosted && (!"ACTIVE".equals(var1.hostState) || !ContractCompanions.frozen(var1.escrow,var1.employer,var1.foreman,var1.currency,new java.math.BigInteger(var1.amount))) || territoryRevoked(var0, var1)) return false;
+      if (var1.cancelled || var1.hosted && (var0.getTime()>=var1.expiresAtTick || !"ACTIVE".equals(var1.hostState) || !ContractCompanions.frozen(var1.escrow,var1.employer,var1.foreman,var1.currency,new java.math.BigInteger(var1.amount))) || territoryRevoked(var0, var1)) return false;
+      if (var1.hosted) return liveHostedContract(var0,var1);
       if (var1.validatedTick != var0.getTime()) {
          var1.validatedTick = var0.getTime();
          MinecraftServer var2 = var0.getServer();
