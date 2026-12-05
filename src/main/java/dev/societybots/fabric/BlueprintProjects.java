@@ -165,8 +165,9 @@ public final class BlueprintProjects extends PersistentState {
       });
    }
    static boolean activePermit(MinecraftServer server,String id) {
+      // Offline parties pause work, but a frozen project's existing Land permits survive.
       for(var world:server.getWorlds()) for(var p:get(world).projects.values()) if(p.hosted&&!p.cancelled&&!p.finished()&&world.getTime()<p.expiresAtTick&&!territoryRevoked(world,p)
-         && p.crew.keySet().stream().anyMatch(worker->permitId(p,worker).equals(id)) && liveHostedContract(world,p) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) return true;
+         && p.crew.keySet().stream().anyMatch(worker->permitId(p,worker).equals(id)) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) return true;
       return false;
    }
    private static boolean liveHostedContract(ServerWorld world,Project p) {
@@ -178,7 +179,7 @@ public final class BlueprintProjects extends PersistentState {
          && owner.getServerWorld()==world && foreman!=null && foreman.getServerWorld()==world
          && eligibleHostedContractor(world,foreman,p.id);
    }
-   private static String permitId(Project p,UUID worker) { return p.escrow+":permit:"+worker; }
+   private static String permitId(Project p,UUID worker) { return p.permits.id(p.escrow,worker); }
    private static void hostedTick(ServerWorld world,Project p) {
       if(p.finished() && !p.cancelled && "RELEASED".equals(p.hostState)) return;
       if(territoryRevoked(world,p) || !p.finished() && world.getTime()>=p.expiresAtTick) p.cancelled=true;

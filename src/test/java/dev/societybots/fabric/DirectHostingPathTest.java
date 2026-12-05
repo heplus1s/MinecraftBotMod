@@ -5,6 +5,23 @@ import org.objectweb.asm.*;
 import org.objectweb.asm.tree.*;
 import java.util.*;
 class DirectHostingPathTest {
+ @Test void landPermitLifetimeDoesNotRequireOnlinePartiesButWorkStillDoes() throws Exception {
+  // Existing fixtures have no running server/player manager; check the authority's actual call path.
+  var cls=new ClassNode(); try(var input=getClass().getResourceAsStream("/dev/societybots/fabric/BlueprintProjects.class")) { new ClassReader(input).accept(cls,0); }
+  var authority=cls.methods.stream().filter(m->m.name.equals("activePermit")).findFirst().orElseThrow();
+  var calls=Arrays.stream(authority.instructions.toArray()).filter(i->i instanceof MethodInsnNode).map(i->(MethodInsnNode)i).toList();
+  assertFalse(calls.stream().anyMatch(c->List.of("liveHostedContract","getPlayerManager","getPlayer").contains(c.name)));
+  for(String name:List.of("finished","getTime","territoryRevoked","frozen"))
+   assertTrue(calls.stream().anyMatch(c->c.name.equals(name)),name);
+  for(String name:List.of("hosted","cancelled","expiresAtTick"))
+   assertTrue(Arrays.stream(authority.instructions.toArray()).anyMatch(i->i instanceof FieldInsnNode f&&f.name.equals(name)),name);
+  assertTrue(cls.methods.stream().filter(m->m.name.startsWith("lambda$activePermit$"))
+   .flatMap(m->Arrays.stream(m.instructions.toArray())).anyMatch(i->i instanceof MethodInsnNode c&&c.name.equals("permitId")));
+  var permitId=cls.methods.stream().filter(m->m.name.equals("permitId")).findFirst().orElseThrow();
+  assertTrue(Arrays.stream(permitId.instructions.toArray()).anyMatch(i->i instanceof MethodInsnNode c&&c.owner.equals("dev/societybots/fabric/HostedPermits")&&c.name.equals("id")));
+  var work=cls.methods.stream().filter(m->m.name.equals("scope")).findFirst().orElseThrow();
+  assertTrue(Arrays.stream(work.instructions.toArray()).anyMatch(i->i instanceof MethodInsnNode c&&c.name.equals("liveHostedContract")));
+ }
  @Test void directSelectionCompilesAndAddsWithoutRequestingModel() throws Exception {
   var cls=new ClassNode(); try(var input=getClass().getResourceAsStream("/dev/societybots/fabric/BlueprintProjects.class")) { new ClassReader(input).accept(cls,0); }
   var direct=cls.methods.stream().filter(m->m.name.equals("direct")).findFirst().orElseThrow();
