@@ -69,7 +69,11 @@ final class EmployeeNetwork {
     private static boolean apply(ServerPlayerEntity owner, UUID id, EmployeeBatch.Request request) {
         try {
             var command = request.command();
+            if (command == EmployeeBatch.Command.MANAGED_ON || command == EmployeeBatch.Command.MANAGED_OFF)
+                return ManagedEmployees.configure(owner, id, command == EmployeeBatch.Command.MANAGED_ON, request.site());
             if (LightEmployeeControl.authorized(owner, id)) {
+                if (command == EmployeeBatch.Command.STANDBY || command == EmployeeBatch.Command.STOP)
+                    ManagedEmployees.configure(owner, id, false, "");
                 var source = command == EmployeeBatch.Command.FARM ? WorkSites.get(owner, WorkSites.Kind.AREA, request.site())
                         : command == EmployeeBatch.Command.HAUL ? WorkSites.get(owner, WorkSites.Kind.DEPOT, request.site()) : null;
                 var target = command == EmployeeBatch.Command.FARM || command == EmployeeBatch.Command.HAUL
@@ -77,8 +81,6 @@ final class EmployeeNetwork {
                 if (source != null && !source.in(owner.getServerWorld()) || target != null && !target.in(owner.getServerWorld())) return false;
                 return LightEmployeeControl.apply(owner, id, command, source == null ? null : source.position(), target == null ? null : target.position());
             }
-            if (command == EmployeeBatch.Command.MANAGED_ON || command == EmployeeBatch.Command.MANAGED_OFF)
-                return ManagedEmployees.configure(owner, id, command == EmployeeBatch.Command.MANAGED_ON, request.site());
             var bot = owner.getServer().getPlayerManager().getPlayer(id);
             if (command == EmployeeBatch.Command.STANDBY || command == EmployeeBatch.Command.STOP) {
                 ManagedEmployees.configure(owner, id, false, "");
@@ -111,7 +113,8 @@ final class EmployeeNetwork {
         }
         for (var row : LightEmployeeControl.listed(owner)) {
             if (rows.size() >= EmployeeBatch.MAX) break;
-            rows.add(new Row(row.id(), row.name(), "轻量 · " + row.status()));
+            rows.add(new Row(row.id(), row.name(), "轻量 · " + row.status()
+                    + (ManagedEmployees.enabled(owner,row.id()) ? " · 托管开启" : "")));
         }
         UUID token = UUID.randomUUID();
         SESSIONS.put(owner, new Session(token, System.nanoTime()+120_000_000_000L,

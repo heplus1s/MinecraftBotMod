@@ -60,6 +60,17 @@ class OldHomeSettlementTest {
   assertEquals("CONTIGUOUS_HOMESTEAD",sell(OldHomeDeeds.check(null,dimension,seller,0,0)));
   assertTrue(MarketSettlement.movements.isEmpty());assertEquals(0,LandApi.transfers);
  }
+ @Test void eachCardinalNeighborAndFourTogetherLeaveBothBalancesUnchanged() throws Exception {
+  int[][] offsets={{-1,0},{1,0},{0,-1},{0,1}};
+  for(int scenario=0;scenario<=4;scenario++) {
+   reset(); MarketSettlement.balances.put(seller,BigInteger.valueOf(7)); MarketSettlement.balances.put(buyer,BigInteger.valueOf(100));
+   var before=Map.copyOf(MarketSettlement.balances);
+   for(int i=0;i<4;i++) if(scenario==4 || scenario==i) LandApi.claim(dimension,offsets[i][0],offsets[i][1],seller);
+   assertEquals("CONTIGUOUS_HOMESTEAD",sell(OldHomeDeeds.check(null,dimension,seller,0,0)));
+   assertEquals(before,MarketSettlement.balances); assertTrue(MarketSettlement.movements.isEmpty()); assertEquals(0,LandApi.transfers);
+   assertEquals(seller,LandApi.claimAt(null,dimension,0,0).owner());
+  }
+ }
  @Test void landFailureRefundsSamePriceAndNeverSells() throws Exception {
   LandApi.transferSucceeds=false;
   assertEquals("LAND_FAILED_REFUNDED",sell("OK"));

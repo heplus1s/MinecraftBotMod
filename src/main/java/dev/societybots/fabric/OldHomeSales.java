@@ -15,20 +15,53 @@ final class OldHomeSales extends PersistentState {
  final Map<UUID,Offer> offers = new LinkedHashMap<>();
  final Map<UUID,OldHomeSettlement.Payment> payments = new LinkedHashMap<>();
  static OldHomeSales get(ServerWorld world) { return world.getPersistentStateManager().getOrCreate(OldHomeSales::read,OldHomeSales::new,"societybots_old_home_sales"); }
- static void remember(ServerWorld world,UUID owner,int tier,List<BlueprintCatalog.Cell> cells) {
-  if(cells.isEmpty()) return;
+ static UUID remember(ServerWorld world,UUID owner,int tier,List<BlueprintCatalog.Cell> cells) {
+  return get(world).remember(owner,tier,cells);
+ }
+ UUID remember(UUID owner,int tier,List<BlueprintCatalog.Cell> cells) {
+  if(cells.isEmpty()) throw new IllegalArgumentException("旧房没有方块记录");
   BlockPos min = new BlockPos(cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(),cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow());
   BlockPos max = new BlockPos(cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(),cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow());
-  var state=get(world); var id=UUID.randomUUID(); state.offers.put(id,new Offer(id,owner,min,max,tier,"UPGRADE_PENDING")); state.markDirty();
+  for(var o:offers.values()) if(o.owner().equals(owner) && o.min().equals(min) && o.max().equals(max)) {
+   if(tier>o.tier() && !o.status().equals("SOLD") && !payments.containsKey(o.id())) {
+    offers.put(o.id(),new Offer(o.id(),owner,min,max,tier,o.status())); markDirty();
+   }
+   return o.id();
+  }
+  var id=UUID.randomUUID(); offers.put(id,new Offer(id,owner,min,max,tier,"UPGRADE_PENDING")); markDirty(); return id;
  }
  static boolean reserved(ServerWorld world,BlockPos pos) {
   return get(world).offers.values().stream().anyMatch(o -> !o.status().equals("SOLD") && pos.getX()>=o.min().getX() && pos.getX()<=o.max().getX() && pos.getY()>=o.min().getY() && pos.getY()<=o.max().getY() && pos.getZ()>=o.min().getZ() && pos.getZ()<=o.max().getZ());
  }
  static void completed(ServerWorld world,UUID owner) {
   var state=get(world);
-  for(var o:List.copyOf(state.offers.values())) if(o.owner().equals(owner)&&o.status().equals("UPGRADE_PENDING")) {
-   state.update(o, !single(o)?"NOT_SINGLE_CHUNK":o.tier()>1?"NOT_LOW_LEVEL":sharesCurrent(world,o)?"CURRENT_HOME_SHARES_CHUNK":OldHousePolicy.offer(new Random())?"LISTED":"UNSOLD_PROBABILITY");
+  state.evaluate(owner,VillageSettlements.settledHome(world,owner)!=null,o->eligibility(world,o),false,()->OldHousePolicy.offer(new Random()));
+ }
+ int evaluate(UUID owner,boolean completedMain,java.util.function.Function<Offer,String> check,boolean manual,java.util.function.BooleanSupplier automaticOffer) {
+  if(!completedMain) return 0;
+  int listed=0;
+  for(var o:List.copyOf(offers.values())) if(o.owner().equals(owner) && !o.status().equals("SOLD")
+    && !o.status().equals("SETTLEMENT_INVALID") && !payments.containsKey(o.id())
+    && (manual || o.status().equals("UPGRADE_PENDING"))) {
+   String result=check.apply(o);
+   if(result.equals("OK")) result=manual || automaticOffer.getAsBoolean()?"LISTED":"UNSOLD_PROBABILITY";
+   update(o,result); if(result.equals("LISTED")) listed++;
   }
+  return listed;
+ }
+ static int evaluate(ServerPlayerEntity owner) {
+  var world=owner.getServerWorld(); var state=get(world);
+  int listed=state.evaluate(owner.getUuid(),VillageSettlements.settledHome(world,owner.getUuid())!=null,o->eligibility(world,o),true,()->true);
+  world.getPersistentStateManager().save(); return listed;
+ }
+ /** Register only a physically complete, owned catalog house; command input alone is not evidence. */
+ static String evaluate(ServerPlayerEntity owner,String template,BlockPos origin) {
+  var world=owner.getServerWorld();
+  if(VillageSettlements.settledHome(world,owner.getUuid())==null) return "NEW_HOME_REQUIRED";
+  var house=VillageSettlements.verifiedHome(world,owner.getUuid(),template,origin);
+  if(house==null) return "COMPLETED_OWNED_HOME_REQUIRED";
+  var id=remember(world,owner.getUuid(),house.tier(),house.queue());
+  String result=list(owner,id); world.getPersistentStateManager().save(); return id+" "+result;
  }
  static void tick(ServerWorld world) {
   var state=get(world);
@@ -46,20 +79,25 @@ final class OldHomeSales extends PersistentState {
  }
  static String list(ServerPlayerEntity owner,UUID id) {
   var state=get(owner.getServerWorld()); var o=state.offers.get(id);
-  if(o==null||!o.owner().equals(owner.getUuid())||o.status().equals("SOLD")||o.status().equals("UPGRADE_PENDING")) return "NO_ELIGIBLE_OLD_HOME";
+  if(o==null||!o.owner().equals(owner.getUuid())||o.status().equals("SOLD")) return "NO_ELIGIBLE_OLD_HOME";
   if(state.payments.containsKey(id)) return "SETTLEMENT_EXISTS:"+state.payments.get(id).phase();
   if(o.status().equals("SETTLEMENT_INVALID")) return "SETTLEMENT_INVALID";
   String status=eligibility(owner.getServerWorld(),o); if(status.equals("OK")) status="LISTED";
-  state.update(o,status); return status;
+  state.update(o,status); owner.getServerWorld().getPersistentStateManager().save(); return status;
  }
  static String eligibility(ServerWorld world,Offer o) {
-  if(!single(o)) return "NOT_SINGLE_CHUNK";
-  if(o.tier()<0||o.tier()>1) return "NOT_LOW_LEVEL";
-  if(sharesCurrent(world,o)) return "CURRENT_HOME_SHARES_CHUNK";
+  String footprint=footprintEligibility(o,VillageSettlements.settledHome(world,o.owner())!=null,sharesCurrent(world,o));
+  if(!footprint.equals("OK")) return footprint;
   try {
    if(VillageLandPurchases.homesteadChunk(world,o.owner(),o.min().getX()>>4,o.min().getZ()>>4)) return "CONTIGUOUS_HOMESTEAD";
   } catch(IOException|RuntimeException unavailable) { return "API_UNAVAILABLE_OR_UNCERTAIN"; }
   return OldHomeDeeds.check(world.getServer(),world.getRegistryKey().getValue().toString(),o.owner(),o.min().getX()>>4,o.min().getZ()>>4);
+ }
+ static String footprintEligibility(Offer o,boolean completedMain,boolean sharesMainChunk) {
+  if(!single(o)) return "NOT_SINGLE_CHUNK";
+  if(o.tier()<0||o.tier()>1) return "NOT_LOW_LEVEL";
+  if(!completedMain) return "NEW_HOME_REQUIRED";
+  return sharesMainChunk?"CURRENT_HOME_SHARES_CHUNK":"OK";
  }
  // Buyer explicitly accepts an owner-listed offer at the existing single-chunk claim price.
  static String accept(ServerPlayerEntity buyer,UUID id) {

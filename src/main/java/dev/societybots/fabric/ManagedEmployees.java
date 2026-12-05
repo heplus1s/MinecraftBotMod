@@ -1,6 +1,8 @@
 package dev.societybots.fabric;
 
 import dev.societybots.core.*;
+import dev.societybots.militia.LightEmployeeControl;
+import dev.societybots.militia.LightUnitLedger;
 import java.util.*;
 import net.fabricmc.fabric.api.event.lifecycle.v1.*;
 import net.minecraft.server.MinecraftServer;
@@ -10,8 +12,10 @@ import net.minecraft.text.Text;
 /** Explicit owner-enabled persistent mode; never borrows WorkerControl's unowned mining policy. */
 final class ManagedEmployees {
     record Mode(UUID owner, UUID contract, BotOccupation.Profession profession, String site, WorkSites.Pin pin) {}
+    record LightAffiliation(UUID owner, UUID contract, UUID leader) {}
     static final class State extends net.minecraft.world.PersistentState {
         final Map<UUID, Mode> modes = new HashMap<>();
+        final Map<UUID, LightAffiliation> lights = new HashMap<>();
         static State read(net.minecraft.nbt.NbtCompound nbt) {
             State state = new State(); var rows = nbt.getList("affiliations", 10);
             for (int i = 0; i < rows.size(); i++) try {
@@ -24,6 +28,13 @@ final class ManagedEmployees {
             } catch (RuntimeException invalid) {
                 org.slf4j.LoggerFactory.getLogger("SocietyBots").warn("SB_MANAGED_MODE invalid saved affiliation", invalid);
             }
+            var lights = nbt.getList("lightAffiliations", 10);
+            for (int i = 0; i < lights.size(); i++) try {
+                var row = lights.getCompound(i);
+                state.lights.put(row.getUuid("unit"), new LightAffiliation(row.getUuid("owner"), row.getUuid("contract"), row.getUuid("leader")));
+            } catch (RuntimeException invalid) {
+                org.slf4j.LoggerFactory.getLogger("SocietyBots").warn("SB_MANAGED_MODE invalid saved light affiliation", invalid);
+            }
             return state;
         }
         public net.minecraft.nbt.NbtCompound writeNbt(net.minecraft.nbt.NbtCompound nbt) {
@@ -35,7 +46,25 @@ final class ManagedEmployees {
                 row.putString("dimension", mode.pin().dimension()); row.putLong("position", mode.pin().position().asLong());
                 row.putInt("radius", mode.pin().radius()); rows.add(row);
             });
-            nbt.put("affiliations", rows); return nbt;
+            nbt.put("affiliations", rows);
+            var lights = new net.minecraft.nbt.NbtList();
+            this.lights.forEach((unit, affiliation) -> {
+                var row = new net.minecraft.nbt.NbtCompound(); row.putUuid("unit", unit);
+                row.putUuid("owner", affiliation.owner()); row.putUuid("contract", affiliation.contract());
+                row.putUuid("leader", affiliation.leader()); lights.add(row);
+            });
+            nbt.put("lightAffiliations", lights); return nbt;
+        }
+        boolean configureLight(UUID owner, LightUnitLedger.Unit unit, UUID leader, Mode mode, boolean on) {
+            if (!LightEmployeeControl.direct(unit, owner)) return false;
+            if (on) {
+                var profession = unit.kind() == LightUnitLedger.Kind.WORKER
+                    ? BotOccupation.Profession.HOUSEHOLD_STEWARD : BotOccupation.Profession.OFFICER;
+                if (leader == null || mode == null || !mode.owner().equals(owner) || mode.profession() != profession) return false;
+                modes.put(leader, mode);
+                lights.put(unit.id(), new LightAffiliation(owner, unit.contract(), leader));
+            } else lights.remove(unit.id());
+            markDirty(); return true;
         }
     }
     private static State state(MinecraftServer server) {
@@ -90,8 +119,17 @@ final class ManagedEmployees {
         return null;
     }
     static boolean configure(ServerPlayerEntity owner, UUID id, boolean on, String site) {
+        if (!LiveHiring.human(owner) || !owner.getServer().isOnThread()) return false;
+        var light = LightEmployeeControl.managedUnit(owner, id);
+        if (light != null) return configureLight(owner, light, on, site);
+        if (!EmployeeNetwork.canControl(owner, id)) return false;
         if (!on) { var modes = modes(owner.getServer()); if (modes != null) {
-            var m = modes.get(id); if (m != null && m.owner().equals(owner.getUuid())) { modes.remove(id); state(owner.getServer()).markDirty(); }
+            var m = modes.get(id); if (m != null && m.owner().equals(owner.getUuid())) {
+                modes.remove(id); var state=state(owner.getServer());
+                state.lights.entrySet().removeIf(e -> e.getValue().leader().equals(id) && e.getValue().owner().equals(owner.getUuid()));
+                state.markDirty();
+            }
+            owner.getServer().getOverworld().getPersistentStateManager().save();
         } return true; }
         var role = leader(owner, id); if (role == null) return false;
         var signed = StaffEconomy.read(owner).signed().get(id); if (signed == null) return false;
@@ -100,10 +138,49 @@ final class ManagedEmployees {
             if (pin == null || !pin.in(owner.getServerWorld()) || !WorkWalk.loaded(owner.getServerWorld(), pin.position())) return false;
             modes(owner.getServer()).put(id, new Mode(owner.getUuid(), signed.contract(), role.profession(), site, pin));
             state(owner.getServer()).markDirty();
+            owner.getServer().getOverworld().getPersistentStateManager().save();
             NEXT.computeIfAbsent(owner.getServer(), s -> new HashMap<>()).remove(id);
             owner.sendMessage(Text.literal("托管已开启：管家复核家务、文书盘点；军官召集部属驻守。已有工单与自救优先。"), false);
             return true;
         } catch (java.io.IOException unavailable) { return false; }
+    }
+    private static boolean configureLight(ServerPlayerEntity owner, LightUnitLedger.Unit unit, boolean on, String site) {
+        if (!on) {
+            if (!state(owner.getServer()).configureLight(owner.getUuid(), unit, null, null, false)) return false;
+        } else {
+            var snapshot=StaffEconomy.read(owner);
+            var profession=unit.kind()==LightUnitLedger.Kind.WORKER?BotOccupation.Profession.HOUSEHOLD_STEWARD:BotOccupation.Profession.OFFICER;
+            var rows=profession==BotOccupation.Profession.OFFICER?snapshot.tables().military():snapshot.tables().household();
+            var leader=rows.stream().filter(r -> r.seat()!=StaffTables.Seat.MEMBER && r.member()!=null)
+                .map(r -> r.member().id()).findFirst().orElse(null);
+            if (leader==null || !EmployeeNetwork.canControl(owner,leader)) return false;
+            var role=leader(owner,leader); var signed=snapshot.signed().get(leader);
+            if (role==null || role.profession()!=profession || signed==null) return false;
+            try {
+                var pin=WorkSites.get(owner,kind(profession),site);
+                if (pin==null || !pin.in(owner.getServerWorld()) || !WorkWalk.loaded(owner.getServerWorld(),pin.position())) return false;
+                if (!state(owner.getServer()).configureLight(owner.getUuid(),unit,leader,
+                    new Mode(owner.getUuid(),signed.contract(),profession,site,pin),true)) return false;
+                NEXT.computeIfAbsent(owner.getServer(),s -> new HashMap<>()).remove(leader);
+            } catch (java.io.IOException unavailable) { return false; }
+        }
+        owner.getServer().getOverworld().getPersistentStateManager().save();
+        return true;
+    }
+    static boolean directsLight(ServerPlayerEntity owner, UUID leader, UUID unit) {
+        var affiliation=state(owner.getServer()).lights.get(unit);
+        var current=LightEmployeeControl.managedUnit(owner,unit);
+        var mode=modes(owner.getServer()).get(leader);
+        return affiliation!=null && affiliation.owner().equals(owner.getUuid()) && affiliation.leader().equals(leader)
+            && current!=null && current.contract().equals(affiliation.contract()) && mode!=null && enabled(owner,leader)
+            && mode.profession()==(current.kind()==LightUnitLedger.Kind.WORKER?BotOccupation.Profession.HOUSEHOLD_STEWARD:BotOccupation.Profession.OFFICER);
+    }
+    static List<String> lightStatus(ServerPlayerEntity owner) {
+        return LightEmployeeControl.managedListed(owner).stream().map(row -> {
+            var affiliation=state(owner.getServer()).lights.get(row.id());
+            return row.id()+" "+row.name()+(affiliation!=null && directsLight(owner,affiliation.leader(),row.id())
+                ?" · 托管开启 · "+affiliation.leader():" · 托管关闭");
+        }).toList();
     }
     static boolean configuredSite(ServerPlayerEntity owner, UUID id, String site, WorkSites.Pin pin) {
         var modes = modes(owner.getServer()); var mode = modes == null ? null : modes.get(id);
@@ -111,6 +188,10 @@ final class ManagedEmployees {
     }
     static boolean enabled(ServerPlayerEntity owner, UUID id) {
         var modes = modes(owner.getServer()); var mode = modes == null ? null : modes.get(id);
+        if (mode == null) {
+            var affiliation=state(owner.getServer()).lights.get(id);
+            return affiliation!=null && !id.equals(affiliation.leader()) && directsLight(owner,affiliation.leader(),id);
+        }
         if (mode == null || !mode.owner().equals(owner.getUuid()) || !LiveHiring.human(owner)) return false;
         var signed = StaffEconomy.read(owner).signed().get(id); var role = leader(owner, id);
         return signed != null && signed.contract().equals(mode.contract()) && role != null && role.profession() == mode.profession();

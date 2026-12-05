@@ -31,6 +31,25 @@ public final class LightEmployeeControl {
                 && LightUnitEconomy.ownedBy(owner.getServer(), id, owner.getUuid())
                 && owner.getServerWorld().getEntity(id) instanceof LightUnitEntity light && light.isAlive();
     }
+    /** Only the direct household owner can opt a light unit into delegation. */
+    public static boolean direct(LightUnitLedger.Unit unit, UUID owner) {
+        return unit != null && owner != null && owner.equals(unit.owner())
+                && unit.funding() == LightUnitLedger.Funding.HOUSEHOLD
+                && unit.campaign().status() == LightUnitRecord.Status.OWNED
+                && unit.campaign().departingTo() == null && !unit.listed() && unit.sale() == null;
+    }
+    public static LightUnitLedger.Unit managedUnit(ServerPlayerEntity owner, UUID id) {
+        var unit = LightUnitEconomy.unit(owner.getServer(), id);
+        return direct(unit, owner.getUuid()) && owner.getServerWorld().getEntity(id) instanceof LightUnitEntity light
+                && light.isAlive() ? unit : null;
+    }
+    public static List<Row> managedListed(ServerPlayerEntity owner) {
+        try {
+            return LightUnitEconomy.book(owner.getServer()).entries().stream()
+                .filter(unit -> direct(unit,owner.getUuid())).limit(EmployeeBatch.MAX)
+                .map(unit -> new Row(unit.id(),unit.kind()==LightUnitLedger.Kind.WORKER?"领地工人":"领地卫兵",unit.kind().name())).toList();
+        } catch (IOException unavailable) { return List.of(); }
+    }
     public static boolean apply(ServerPlayerEntity owner, UUID id, EmployeeBatch.Command command, BlockPos source, BlockPos target) {
         if (!authorized(owner, id)) return false;
         var light = (LightUnitEntity) owner.getServerWorld().getEntity(id);

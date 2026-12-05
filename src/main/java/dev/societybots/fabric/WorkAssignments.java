@@ -356,12 +356,16 @@ final class WorkAssignments {
         int iron=ironSlot(w.bot);
         var ore=Blocks.DIAMOND_ORE.getDefaultState();
         if(iron<0) {
-            if(LiveWork.canCraftPickaxe(w.bot,ore)) options.put("craft_tool",new Action("craft","用现有铁锭和木棍合成铁镐",new BlockTarget(w.bot.getBlockPos(),ore),-1,List.of()));
+            if(LiveWork.canCraftPickaxe(w.bot,ore)) {
+                LOG.info("SB_CHAT_WORK tool=IRON_PICKAXE step=CRAFT_PREPARE bot={}",w.bot.getUuid());
+                options.put("craft_tool",new Action("craft","用现有铁锭和木棍合成铁镐",new BlockTarget(w.bot.getBlockPos(),ore),-1,List.of()));
+            }
             else { done(w,"需要可用铁镐或更好的镐，已停止；现有物品保留。"); w.stop(); }
             return;
         }
         if(!ironTool(w.bot.getMainHandStack())) {
             LiveWork.equip(w.bot,iron);
+            LOG.info("SB_CHAT_WORK tool=IRON_PICKAXE_OR_BETTER step=EQUIPPED method=STAIR_STEP bot={}",w.bot.getUuid());
             w.record("已装备铁镐或更好的镐，准备阶梯矿道。");
         }
         if(w.bot.getInventory().getEmptySlot()<0) { done(w,"背包已满，已停止；收获保留。"); w.stop(); return; }

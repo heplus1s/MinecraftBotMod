@@ -27,8 +27,11 @@ class DirectHostingPathTest {
    assertFalse(Arrays.stream(method.instructions.toArray()).anyMatch(i->i instanceof MethodInsnNode c&&c.name.equals("foremanContract")),name);
   }
   var tick=cls.methods.stream().filter(m->m.name.equals("hostedTick")).findFirst().orElseThrow();
-  for(String name:List.of("freeze","frozen","grant","revoke","finish"))
+  for(String name:List.of("freeze","frozen","revoke","finish"))
    assertTrue(Arrays.stream(tick.instructions.toArray()).anyMatch(i->i instanceof MethodInsnNode c&&c.owner.equals("dev/societybots/fabric/ContractCompanions")&&c.name.equals(name)),name);
+  assertTrue(Arrays.stream(tick.instructions.toArray()).anyMatch(i->i instanceof MethodInsnNode c&&c.owner.equals("dev/societybots/fabric/HostedPermits")&&c.name.equals("tick")));
+  assertTrue(cls.methods.stream().filter(m->m.name.startsWith("lambda$hostedTick$"))
+   .flatMap(m->Arrays.stream(m.instructions.toArray())).anyMatch(i->i instanceof MethodInsnNode c&&c.name.equals("grant")));
   var scope=cls.methods.stream().filter(m->m.name.equals("scope")).findFirst().orElseThrow();
   assertTrue(Arrays.stream(scope.instructions.toArray()).anyMatch(i->i instanceof MethodInsnNode c&&c.name.equals("liveHostedContract")));
   var create=cls.methods.stream().filter(m->m.name.equals("hostingContract")).findFirst().orElseThrow();

@@ -206,8 +206,10 @@ public final class QuickWarOrders {
 
                for (QuickWarOrders.Officer var27 : var7.values()) {
                   UUID var17 = var27.actor.getUuid();
-                  UUID var18 = var13.warContract(var17);
-                  if (var18 != null && near(var27.actor, var13) && officerValid(var2, var4, var27) && QuickWarOrder.dispatch(var17, var4, var17, var17, true)) {
+                  boolean managed=ManagedEmployees.directsLight(var0,var17,var13.unitId());
+                  UUID var18 = var13.warContract(managed?var4:var17);
+                  if (var18 != null && near(var27.actor, var13) && officerValid(var2, var4, var27)
+                        && (managed || QuickWarOrder.dispatch(var17, var4, var17, var17, true))) {
                      var19.add(change(var0, var13, var18, var27, var1.action(), var5));
                      var24++;
                      var12.add(var17);
@@ -391,10 +393,17 @@ public final class QuickWarOrders {
             ? var1.contract.equals(var3.warContract(var1.owner))
             : var1.relay.actor.getWorld() == var1.world
                && officerValid(var0, var1.owner, var1.relay)
-               && var1.contract.equals(var3.warContract(var1.relay.actor.getUuid()));
+               && (var1.contract.equals(var3.warContract(var1.relay.actor.getUuid()))
+                  || managedLightContract(var0,var1,var3));
       } else {
          return false;
       }
+   }
+
+   private static boolean managedLightContract(MinecraftServer server,Assignment assignment,LightUnitEntity light) {
+      var owner=server.getPlayerManager().getPlayer(assignment.owner);
+      return LiveHiring.human(owner) && ManagedEmployees.directsLight(owner,assignment.relay.actor.getUuid(),light.unitId())
+         && assignment.contract.equals(light.warContract(assignment.owner));
    }
 
    private static void tick(MinecraftServer var0) {

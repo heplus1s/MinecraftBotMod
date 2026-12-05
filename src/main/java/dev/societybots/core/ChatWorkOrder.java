@@ -31,8 +31,10 @@ public final class ChatWorkOrder {
     public static final int AS_MANY_CAP=256;
     public static final String BOT_FEET="@bot_feet";
     public enum Location { MISSING, LABEL, BOT_FEET }
+    private static final Pattern UNDER_FOOT=Pattern.compile(
+            "^(?:就)?(?:(?:从|在)(?:你|我)(?:的)?脚下|在这里)(?:开始)?(?:挖)?(?:就可以|就行|即可|就好|可以)?$");
     public static boolean underFoot(String text) {
-        return text!=null && text.strip().replaceFirst("[。！!]$", "").equals("从你脚下开始挖");
+        return text!=null && UNDER_FOOT.matcher(text.strip().replaceFirst("[。！!，,；;]+$", "").strip()).matches();
     }
     public enum Kind { MINE_DIAMONDS, COLLECT_WOOD, SCOUT, CLEAR }
     public enum SiteKind { OUTPOST, HOSTILE_SITE }

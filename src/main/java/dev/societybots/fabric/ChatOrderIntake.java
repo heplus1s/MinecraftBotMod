@@ -107,7 +107,7 @@ final class ChatOrderIntake {
                         || !LandAuthority.mayWork(bot,bot.getBlockPos())) {
                     reply(sender,"Bot 脚下不在同一维度、尚未加载或没有作业权限，未派工。"); return true;
                 }
-                target=new BlockPosOverride(bot.getBlockPos().toImmutable());
+                target=new BlockPosOverride(botFeet(bot));
                 LOG.info("SB_CHAT_WORK location=BOT_FEET owner={} bot={} origin={}",sender.getUuid(),bot.getUuid(),target.position());
             }
             var updated=new Pending(new WeakReference<>(sender),prior.code(),next.orElseThrow(),prior.anchor(),prior.deadline(),target);
@@ -242,7 +242,7 @@ final class ChatOrderIntake {
                 if(depot==null) reply(owner,"未指定已登记仓库，收获保留在 Bot 自己的背包；背包满或路线不安全时停止。尽可能多按安全上限 256 颗执行。");
             }
             LOG.info("SB_CHAT_WORK confirmed={} code={} origin={} quota={} storage={}",draft.kind(),order.code(),area.position(),draft.quota(),depot==null?"INVENTORY":"DEPOT");
-            if(draft.bearing()!=null && !pointsToward(order.anchor(),area,draft.bearing())) {
+            if(draft.location()!=ChatWorkOrder.Location.BOT_FEET && draft.bearing()!=null && !pointsToward(order.anchor(),area,draft.bearing())) {
                 reply(owner,"该工区不在你下令时位置对应的方向；请取消并改用正确的工区或方向。"); return;
             }
             reply(owner,WorkAssignments.start(order.code(),owner,draft,area,depot));
@@ -252,6 +252,9 @@ final class ChatOrderIntake {
     private static long groundDistance(SiteAnchor a,WorkSites.Pin pin) {
         long x=(long)pin.position().getX()-a.x(), z=(long)pin.position().getZ()-a.z();
         return x*x+z*z;
+    }
+    private static net.minecraft.util.math.BlockPos botFeet(ServerPlayerEntity bot) {
+        return bot.getBlockPos().toImmutable();
     }
     private static boolean pointsToward(SiteAnchor a,WorkSites.Pin pin,ChatWorkOrder.Bearing bearing) {
         if(!a.dimension().equals(pin.dimension())) return false;

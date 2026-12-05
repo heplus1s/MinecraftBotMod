@@ -206,12 +206,14 @@ public final class BlueprintProjects extends PersistentState {
             state=ContractCompanions.escrow(p.escrow);
          }
          boolean granted=liveHostedContract(world,p) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount));
-         if(granted) {
-            BlockPos min=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow());
-            BlockPos max=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow());
-            for(var worker:p.crew.keySet()) granted &= ContractCompanions.grant(world,permitId(p,worker),p.employer,worker,min,max);
-         }
-         p.hostState=granted?"ACTIVE":"WAITING_ESCROW_OR_PERMIT";
+         BlockPos min=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow());
+         BlockPos max=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow());
+         p.hostState=p.permits.tick(granted,p.crew.keySet(),
+               worker -> ContractCompanions.allows(world,worker,min) && ContractCompanions.allows(world,worker,max)
+                  && p.parcelRepresentatives.stream().filter(pos -> p.positions.containsKey(pos))
+                     .allMatch(pos -> ContractCompanions.allows(world,worker,pos)),
+               worker -> ContractCompanions.grant(world.getServer(),world.getRegistryKey().getValue().toString(),p.expiresAtTick,
+                  permitId(p,worker),p.employer,worker,min,max));
       }
       get(world).markDirty();
       if(!p.hostState.equals(p.loggedHostState)) { p.loggedHostState=p.hostState; ContractCompanions.log(p.escrow,p.hostState); }
@@ -999,7 +1001,7 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
-   private static boolean stateMatches(BlockState var0, BlockState var1) {
+   static boolean stateMatches(BlockState var0, BlockState var1) {
       return var0.equals(var1) || var0.isOf(Blocks.WATER) && var1.isOf(Blocks.WATER);
    }
 
@@ -1265,6 +1267,7 @@ public final class BlueprintProjects extends PersistentState {
             NbtCompound var3x = new NbtCompound();
             var3x.putUuid("id", var1);
             var3x.putBoolean("haul", var2x);
+            var3.permits.write(var1, var3x);
             var6.add(var3x);
          });
          if (var3.crewOwner != null) {
@@ -1339,6 +1342,7 @@ public final class BlueprintProjects extends PersistentState {
                for (int var10 = 0; var10 < var16.size() && var10 < 8; var10++) {
                   NbtCompound var11 = var16.getCompound(var10);
                   var13.crew.put(var11.getUuid("id"), var11.getBoolean("haul"));
+                  var13.permits.read(var11.getUuid("id"), var11);
                }
 
                var1.projects.put(var13.id, var13);
@@ -1385,6 +1389,7 @@ public final class BlueprintProjects extends PersistentState {
       final BitSet done = new BitSet();
       final Map<Integer, BlueprintProjects.Lease> leases = new HashMap<>();
       final Map<UUID, Boolean> crew = new LinkedHashMap<>();
+      final HostedPermits permits = new HostedPermits();
       UUID crewOwner;
       BlueprintProjects.Condition reported;
       long validatedTick = Long.MIN_VALUE;

@@ -1782,6 +1782,29 @@ public final class VillageSettlements extends PersistentState {
          && available(world, home.origin()) && LandAuthority.ownsTitle(world, owner, home.origin()) ? home.origin() : null;
    }
 
+   static Home verifiedHome(ServerWorld world, UUID owner, String template, BlockPos origin) {
+      var catalog=BlueprintCatalog.load(); var entry=catalog.get(template);
+      if(entry==null || entry.bucket().ordinal()<BlueprintCatalog.Bucket.T0.ordinal()
+            || entry.bucket().ordinal()>BlueprintCatalog.Bucket.T3.ordinal()) return null;
+      try {
+         var cells=BlueprintProjects.compile(catalog,List.of(new BlueprintCatalog.Module(template,0,0,0,0,"original")),origin,
+            pos -> available(world,pos) && LandAuthority.ownsTitle(world,owner,pos));
+         if(cells.isEmpty() || cells.stream().anyMatch(c -> !BlueprintProjects.stateMatches(c.state(),world.getBlockState(c.pos())))) return null;
+         return new Home(owner,origin,template,entry.bucket().ordinal()-BlueprintCatalog.Bucket.T0.ordinal(),cells.size(),cells,TerritoryTransferCleanup.bindingEpoch(world));
+      } catch(IllegalArgumentException invalid) { return null; }
+   }
+
+   static boolean registerCompletedHome(ServerPlayerEntity owner,String template,BlockPos origin) {
+      var world=owner.getServerWorld(); var home=verifiedHome(world,owner.getUuid(),template,origin);
+      if(home==null) return false;
+      var state=get(world); var prior=state.homes.get(owner.getUuid());
+      if(prior!=null && prior.next()<prior.queue().size()) return false;
+      if(prior!=null && !prior.origin().equals(origin) && owner.getUuid().equals(prior.permit()))
+         OldHomeSales.remember(world,owner.getUuid(),prior.tier(),prior.queue());
+      state.homes.put(owner.getUuid(),home); state.markDirty(); OldHomeSales.completed(world,owner.getUuid());
+      world.getPersistentStateManager().save(); return true;
+   }
+
    static boolean autonomousWalking(ServerWorld world, UUID owner) {
       return WALKS.getOrDefault(world, Map.of()).containsKey(owner);
    }
@@ -2419,7 +2442,7 @@ public final class VillageSettlements extends PersistentState {
             NbtList var7 = var26.getList("cells", 10);
             int var8 = var26.getInt("next");
             int var9 = var26.getInt("tier");
-            if (!var7.isEmpty() && var7.size() <= 500 && var8 >= 0 && var8 <= var7.size() && var9 >= 0 && var9 <= 2) {
+            if (!var7.isEmpty() && var7.size() <= 12000 && var8 >= 0 && var8 <= var7.size() && var9 >= 0 && var9 <= 3) {
                ArrayList var10 = new ArrayList(var7.size());
 
                for (int var11 = 0; var11 < var7.size(); var11++) {
@@ -2504,7 +2527,7 @@ public final class VillageSettlements extends PersistentState {
       return var1;
    }
 
-   private record Home(UUID permit, BlockPos origin, String template, int tier, int next, List<BlueprintCatalog.Cell> queue, long territoryEpoch) {
+   record Home(UUID permit, BlockPos origin, String template, int tier, int next, List<BlueprintCatalog.Cell> queue, long territoryEpoch) {
    }
 
    public record HomeStep(BlockPos target, Item material, int count) {

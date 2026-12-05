@@ -46,6 +46,19 @@ final class ChatWorkOrderTest {
         assertTrue(bare.supplement("not a label").isEmpty());
         assertTrue(ChatWorkOrder.parse("挖尽可能多的钻石",Map.of("Miner",bot)).isEmpty());
     }
+    @Test void colloquialFeetAnswersCompleteTheNamedBotsIronStairOrder() {
+        for(var phrase:List.of("就从你脚下开始挖就可以", "从你脚下挖", "就在你脚下", "就从我脚下挖", "就在这里", "从你脚下开始挖", "从你脚下开始挖。！")) {
+            assertTrue(ChatWorkOrder.underFoot(phrase), phrase);
+            var bound=parse("挖尽可能多的钻石").supplement(phrase).orElseThrow();
+            assertEquals(List.of(bot),bound.workers());
+            assertEquals(ChatWorkOrder.Location.BOT_FEET,bound.location());
+            assertTrue(bound.missing().isEmpty());
+            assertEquals(DiamondMinePlan.Method.STAIR_STEP,DiamondMinePlan.confirmed(bound).method());
+        }
+        for(var phrase:List.of("去东矿区", "在你身边挖", "不要从你脚下挖", "从你脚下开始挖吗", "从你脚下往东走十格再挖", "就在这里等我", "从他脚下挖", ""))
+            assertFalse(ChatWorkOrder.underFoot(phrase),phrase);
+        assertFalse(ChatWorkOrder.underFoot(null));
+    }
     @Test void gatherLocationSlotReusesUnderFootToken() {
         var wood=parse("去北方林地砍树");
         assertEquals(ChatWorkOrder.Kind.COLLECT_WOOD,wood.kind());
