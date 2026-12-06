@@ -190,17 +190,8 @@ public final class BlueprintProjects extends PersistentState {
       }
       String state=ContractCompanions.escrow(p.escrow);
       if(p.cancelled || p.finished()) {
-         boolean revoked=true;
-         for(var worker:p.crew.keySet()) revoked &= ContractCompanions.revoke(world.getServer(),permitId(p,worker),p.cancelled?"cancelled":"complete");
-         if(ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) {
-            ContractCompanions.finish(p.escrow,!p.cancelled,dev.societybots.core.ProjectSettlement.ratio(p.done.cardinality(),p.cells.size()));
-            state=ContractCompanions.escrow(p.escrow);
-         }
-         String outcome=p.cancelled?"SETTLED":"RELEASED";
-         if(revoked&&(outcome.equals(state)||p.cancelled&&"NONE".equals(state))) {
-            p.hostState=outcome;
-            if(p.cancelled) get(world).projects.remove(p.id);
-         } else p.hostState="SETTLEMENT_PENDING";
+         settleHosted(world.getServer(),world,p);
+         if(p.cancelled && "SETTLED".equals(p.hostState)) get(world).projects.remove(p.id);
       } else {
          if("NONE".equals(state) && liveHostedContract(world,p)) {
             ContractCompanions.freeze(p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount),p.escrow);
@@ -218,6 +209,24 @@ public final class BlueprintProjects extends PersistentState {
       }
       get(world).markDirty();
       if(!p.hostState.equals(p.loggedHostState)) { p.loggedHostState=p.hostState; ContractCompanions.log(p.escrow,p.hostState); }
+   }
+
+   static void settleHosted(MinecraftServer server,ServerWorld world,Project p) {
+      BlockPos min=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow());
+      BlockPos max=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow());
+      boolean reclaimed=true;
+      for(var worker:p.crew.keySet()) {
+         boolean revoked=ContractCompanions.revoke(server,permitId(p,worker),p.cancelled?"cancelled":"complete");
+         // Missing helpers and already-ended IDs fail closed in allows; neither blocks settlement.
+         reclaimed &= revoked || !ContractCompanions.allows(world,worker,min) && !ContractCompanions.allows(world,worker,max)
+            && p.parcelRepresentatives.stream().filter(pos -> p.positions.containsKey(pos))
+               .noneMatch(pos -> ContractCompanions.allows(world,worker,pos));
+      }
+      if(ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) {
+         ContractCompanions.finish(p.escrow,!p.cancelled,dev.societybots.core.ProjectSettlement.ratio(p.done.cardinality(),p.cells.size()));
+      }
+      String state=ContractCompanions.escrow(p.escrow), outcome=p.cancelled?"SETTLED":"RELEASED";
+      p.hostState=reclaimed&&(outcome.equals(state)||p.cancelled&&"NONE".equals(state))?outcome:"SETTLEMENT_PENDING";
    }
 
    static List<BlueprintCatalog.Module> parse(String response, Set<String> templates) {
@@ -453,7 +462,7 @@ public final class BlueprintProjects extends PersistentState {
          && !LiveWork.busy(var0, var1)
          && !MilitaryWork.busy(var0, var1)) {
          for (ServerWorld var2 : var0.getWorlds()) {
-            if (get(var2).projects.values().stream().anyMatch(var1x -> !var1x.id.equals(ownProject) && !var1x.cancelled && !var1x.finished() && !var1x.autonomous && var1x.foreman.equals(var1) && (var1x.hosted || exists(var2, var1x.id)))) {
+            if (get(var2).projects.values().stream().anyMatch(var1x -> explicitProjectBusy(var1x,var1,ownProject) && (var1x.hosted || exists(var2, var1x.id)))) {
                return true;
             }
          }
@@ -462,6 +471,10 @@ public final class BlueprintProjects extends PersistentState {
       } else {
          return true;
       }
+   }
+
+   static boolean explicitProjectBusy(Project p,UUID contractor,UUID ownProject) {
+      return !p.id.equals(ownProject) && !p.cancelled && !p.finished() && !p.autonomous && p.foreman.equals(contractor);
    }
 
    static Map<Item, Integer> villageRequirements(ServerWorld var0, UUID var1) {
@@ -1375,7 +1388,7 @@ public final class BlueprintProjects extends PersistentState {
    public record Order(BlueprintProjects.Condition condition, BlueprintProjects.Task task) {
    }
 
-   private static final class Project {
+   static final class Project {
       final UUID id;
       final UUID employer;
       final UUID foreman;
