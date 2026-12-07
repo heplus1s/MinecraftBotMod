@@ -1,0 +1,56 @@
+package dev.societybots.fabric;
+
+import java.util.*;
+import com.mojang.brigadier.CommandDispatcher;
+import net.minecraft.server.command.ServerCommandSource;
+import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.tree.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Offline checks for vanilla command registration and the handoff into live work. */
+class ProductEntryPointsTest {
+    ClassNode code(String type) throws Exception {
+        var cls=new ClassNode();
+        try(var input=getClass().getResourceAsStream("/dev/societybots/fabric/"+type+".class")) { new ClassReader(input).accept(cls,0); }
+        return cls;
+    }
+    List<MethodInsnNode> calls(ClassNode cls,String method) {
+        return cls.methods.stream().filter(m->m.name.equals(method)).flatMap(m->Arrays.stream(m.instructions.toArray()))
+            .filter(i->i instanceof MethodInsnNode).map(i->(MethodInsnNode)i).toList();
+    }
+    @Test void vanillaPlayersCanReachManagedAndOldHomeCommands() {
+        var dispatcher=new CommandDispatcher<ServerCommandSource>(); PackageSixCommands.register(dispatcher);
+        var botmod=dispatcher.getRoot().getChild("botmod"); assertNotNull(botmod); assertTrue(botmod.canUse(null));
+        var managed=botmod.getChild("managed"); assertNotNull(managed); assertTrue(managed.canUse(null));
+        for(var name:List.of("on","off","leader","status")) assertNotNull(managed.getChild(name),name);
+        assertNotNull(managed.getChild("on").getChild("unit").getChild("site").getCommand());
+        assertNotNull(managed.getChild("off").getChild("unit").getCommand());
+        var oldhome=botmod.getChild("oldhome");
+        for(var name:List.of("status","offer","accept","primary","evaluate")) assertNotNull(oldhome.getChild(name),name);
+        assertNotNull(oldhome.getChild("evaluate").getCommand());
+        assertNotNull(oldhome.getChild("evaluate").getChild("template").getChild("origin").getCommand());
+    }
+    @Test void commandAndUiUseSameAuthorizingConfigurationAndSavePath() throws Exception {
+        assertTrue(calls(code("PackageSixCommands"),"managed").stream().anyMatch(c->c.owner.endsWith("/ManagedEmployees") && c.name.equals("configure")));
+        assertTrue(calls(code("EmployeeNetwork"),"apply").stream().anyMatch(c->c.owner.endsWith("/ManagedEmployees") && c.name.equals("configure")));
+        assertTrue(calls(code("ManagedEmployees"),"configure").stream().anyMatch(c->c.name.equals("save")));
+        assertTrue(calls(code("ManagedEmployees"),"configureLight").stream().anyMatch(c->c.name.equals("save")));
+        assertTrue(calls(code("ManagedEmployees"),"configure").stream().anyMatch(c->c.name.equals("managedUnit")));
+    }
+    @Test void namedBotFeetDispatchesIntoIronToolsAndStairs() throws Exception {
+        var intake=code("ChatOrderIntake");
+        var feet=calls(intake,"botFeet");
+        assertEquals(1,feet.stream().filter(c->c.name.equals("getBlockPos")).count());
+        var method=intake.methods.stream().filter(m->m.name.equals("botFeet")).findFirst().orElseThrow();
+        assertEquals("(Lnet/minecraft/server/network/ServerPlayerEntity;)Lnet/minecraft/util/math/BlockPos;",method.desc);
+        assertTrue(calls(intake,"handle").stream().anyMatch(c->c.name.equals("botFeet")));
+        assertTrue(calls(intake,"describe").stream().anyMatch(c->c.name.equals("dispatch")));
+        assertTrue(calls(intake,"dispatch").stream().anyMatch(c->c.owner.endsWith("/WorkAssignments") && c.name.equals("start")));
+        var work=code("WorkAssignments");
+        for(var name:List.of("confirmed","canCraftPickaxe")) assertTrue(calls(work,"start").stream().anyMatch(c->c.name.equals(name)),name);
+        assertTrue(calls(work,"menu").stream().anyMatch(c->c.name.equals("stairMenu")));
+        for(var name:List.of("canCraftPickaxe","equip","safeCut")) assertTrue(calls(work,"stairMenu").stream().anyMatch(c->c.name.equals(name)),name);
+        assertTrue(calls(work,"act").stream().anyMatch(c->c.name.equals("craftPickaxe")));
+    }
+}

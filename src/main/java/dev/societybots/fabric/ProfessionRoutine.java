@@ -65,6 +65,12 @@ final class ProfessionRoutine {
         ServerLifecycleEvents.SERVER_STOPPING.register(STATES::remove);
         ServerTickEvents.END_SERVER_TICK.register(ProfessionRoutine::tick);
     }
+    static boolean pauseEmployee(ServerPlayerEntity owner,UUID id) {
+        var state=STATES.get(owner.getServer()); var prior=state==null?null:state.rows.get(id);
+        if(prior==null) return true;
+        if(!prior.owner().equals(owner.getUuid())) return false;
+        return store(owner.getServer(),state,prior.enabled(false));
+    }
     static boolean handle(ServerPlayerEntity owner,String raw) {
         if(!LiveHiring.human(owner) || !owner.getServer().isOnThread() || raw==null || raw.length()>256) return false;
         String text=raw.strip();
@@ -222,7 +228,7 @@ final class ProfessionRoutine {
     }
     private static boolean busy(MinecraftServer server,ServerPlayerEntity bot) {
         var id=bot.getUuid();
-        return ResidentSurvival.mustSuspend(bot) || ResidentSurvival.busy(server,id) || ProfessionActions.busy(server,id)
+        return AdvancedPriorities.survival(bot) || ResidentSurvival.busy(server,id) || ProfessionActions.busy(server,id)
                 || WorkAssignments.busy(server,id) || LiveWork.busy(server,id) || ConstructionWork.busy(server,id)
                 || MilitaryWork.busy(server,id) || LiveHiring.negotiating(server,id) || LiveBuyout.locked(server,id)
                 || LiveRedemption.locked(server,id);
@@ -253,16 +259,16 @@ final class ProfessionRoutine {
     private static boolean routineJob(Profession p) {
         if(p==null) return false;
         return switch(p) {
-            case FARMER,FISHERMAN,SHEPHERD,CLERK,TRANSPORTER,ARMORER,BUTCHER,CARTOGRAPHER,CLERIC,
+            case FARMER,FISHERMAN,SHEPHERD,CLERK,HOUSEHOLD_STEWARD,TRANSPORTER,ARMORER,BUTCHER,CARTOGRAPHER,CLERIC,
                     FLETCHER,LEATHERWORKER,LIBRARIAN,MASON,TOOLSMITH,WEAPONSMITH -> true;
             default -> false;
         };
     }
     private static WorkSites.Kind kind(Profession p) {
-        return p==Profession.CLERK || p==Profession.TRANSPORTER?WorkSites.Kind.DEPOT:WorkSites.Kind.AREA;
+        return p==Profession.HOUSEHOLD_STEWARD || p==Profession.CLERK || p==Profession.TRANSPORTER?WorkSites.Kind.DEPOT:WorkSites.Kind.AREA;
     }
     private static boolean validCount(Profession p,int n) {
-        return n>=1 && n<=switch(p) { case CLERK -> 1; case TRANSPORTER -> 32; default -> 16; };
+        return n>=1 && n<=switch(p) { case CLERK,HOUSEHOLD_STEWARD -> 1; case TRANSPORTER -> 32; default -> 16; };
     }
     private static boolean validVariant(Profession p,String v) {
         if(v==null || v.length()>64 || !v.matches("[\\p{L}\\p{N}_./:-]*")) return false;
@@ -270,7 +276,7 @@ final class ProfessionRoutine {
             case FARMER -> FarmProfession.supports(v);
             case FISHERMAN -> Set.of("","fish","钓鱼").contains(v);
             case SHEPHERD -> dev.societybots.core.ProfessionOrderText.supportsHusbandry(v);
-            case CLERK -> v.isEmpty();
+            case CLERK,HOUSEHOLD_STEWARD -> v.isEmpty();
             case TRANSPORTER -> {
                 var id=Identifier.tryParse(v);
                 yield !v.isEmpty() && id!=null && Registries.ITEM.containsId(id) && !"minecraft:air".equals(id.toString());

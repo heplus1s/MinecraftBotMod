@@ -178,6 +178,25 @@ public final class LiveWars {
       }
    }
 
+   static String peacefulTransferState(MinecraftServer server,String dimension,int chunkX,int chunkZ,java.util.List<UUID> parties) {
+      if(server==null||!server.isOnThread()||parties.isEmpty()) return "UNKNOWN";
+      try {
+         var state=book(server);
+         if(state.wars.occupation(dimension,chunkX,chunkZ).isPresent()) return "CONTESTED";
+         for(UUID party:parties) {
+            // Read declarations even for a free subject so I/O failures cannot imply peace.
+            var declarations=LiveDiplomacy.warDeclarations(server);
+            UUID sovereign=LiveDiplomacy.topSovereign(server,party);
+            for(var declaration:declarations) if(sovereign!=null && (declaration.pair().a().equals(sovereign)||declaration.pair().b().equals(sovereign))) {
+               sync(state,declaration); var campaign=state.wars.get(declaration.id()).orElse(null);
+               if(campaign==null) return "UNKNOWN";
+               if(campaign.state()!=WarLedger.State.ENDED) return "WARTIME";
+            }
+         }
+         return "PEACEFUL";
+      } catch(RuntimeException|IOException unavailable) { return "UNKNOWN"; }
+   }
+
    static boolean atWar(MinecraftServer var0, UUID var1) {
       try {
          UUID var2 = LiveDiplomacy.topSovereign(var0, var1);

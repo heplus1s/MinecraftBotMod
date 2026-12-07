@@ -198,6 +198,7 @@ final class LiveWork {
     private static boolean valid(Trial t) { return authorized(t) && reachable(t.bot(),t.ore().pos()); }
     private static boolean advance(Approach approach,State state) {
         var trial=approach.trial();
+        if (AdvancedPriorities.survival(trial.bot())) return false;
         if(!authorized(trial)) { message(trial,"矿点或权限已经变化；已停止前往。"); return false; }
         return switch(approach.walk().tick()) {
             case MOVING -> true;
@@ -299,6 +300,7 @@ final class LiveWork {
     }
     private static boolean tick(Dig work,MinecraftServer server,State s) {
         var t=work.trial; var p=t.ore().pos(); var b=t.bot();
+        if (AdvancedPriorities.survival(b)) return false;
         if (!valid(t) || b.getMainHandStack()!=work.held || !suitable(work.held,t.ore().block())
                 || !s.leases.holds(work.lease,b.getUuid(),server.getTicks()) || server.getTicks()-work.startTick>=200) {
             message(t,"位置、权限或工具已变化，已停止挖掘。"); return false;

@@ -1,6 +1,7 @@
 package dev.societybots.fabric;
 
 import dev.societybots.core.ChatWorkOrder;
+import dev.societybots.core.DiamondMinePlan;
 import dev.societybots.core.Employment;
 import dev.societybots.core.WagePricing;
 import dev.societybots.core.WorkShifts;
@@ -27,6 +28,7 @@ import net.minecraft.util.math.Vec3d;
 
 /** One confirmed goal, multiple workers, actual observations and one model-selected action at a time. */
 final class WorkAssignments {
+    private static final org.slf4j.Logger LOG=org.slf4j.LoggerFactory.getLogger("SocietyBots/ChatWork");
     private static final Map<MinecraftServer,Map<UUID,Worker>> LIVE=new WeakHashMap<>();
     private record Group(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,ServerWorld world,
                          WorkSites.Pin area,WorkSites.Pin depot,long expires) {}
@@ -57,7 +59,7 @@ final class WorkAssignments {
         WorkWalk motion;
         BlockPos walkingTarget;
         Break breaking;
-        int inventorySeen,cargo,idle,lookWait,attempts;
+        int inventorySeen,cargo,idle,lookWait,attempts,stairIndex;
         long next,revision,authorityAt;
         boolean inFlight,stopped,waged,resting;
         String fact="工单已确认，尚未执行。";
@@ -68,6 +70,7 @@ final class WorkAssignments {
         void record(String fact) {
             this.fact=fact; this.next=group().world().getTime()+10;
             LiveWork.assignmentFact(group().owner(),bot,fact);
+
         }
         void stop() { stopped=true; if(motion!=null) motion.stop(); }
     }
@@ -98,9 +101,10 @@ final class WorkAssignments {
     }
     static String start(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,WorkSites.Pin area,WorkSites.Pin depot) {
         var server=owner.getServer(); var world=owner.getServerWorld();
-        if(!ChatOrderIntake.canAsk(owner,draft) || !area.in(world) || !depot.in(world)
-                || !WorkWalk.loaded(world,area.position()) || !WorkWalk.loaded(world,depot.position()))
+        if(!ChatOrderIntake.canAsk(owner,draft) || !area.in(world) || depot!=null && !depot.in(world)
+                || !WorkWalk.loaded(world,area.position()) || depot!=null && !WorkWalk.loaded(world,depot.position()))
             return "工区、箱子或指派权限不可用，未派工。";
+        if(draft.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS) DiamondMinePlan.confirmed(draft);
         var order=new Order(new Group(code,owner,draft,world,area,depot,world.getTime()+48_000));
         var pending=new ArrayList<Worker>();
         var snapshot=StaffEconomy.read(owner);
@@ -112,22 +116,34 @@ final class WorkAssignments {
                 return "至少一位 Bot 正忙、不在线或不在同一维度，未派工。";
             var agreed=snapshot.civilianWork(id);
             if(agreed==null) return "至少一位 Bot 没有当前有效的工人合同，未派工。";
+            if(draft.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS && ironSlot(bot)<0
+                    && !LiveWork.canCraftPickaxe(bot,Blocks.DIAMOND_ORE.getDefaultState())) {
+                LOG.info("SB_CHAT_WORK blocked=IRON_PICKAXE_REQUIRED bot={}",bot.getUuid());
+                return "需要可用铁镐或更好的镐。请交给 Bot，或给它 3 个铁锭、2 根木棍和附近可用工作台后重新下令；尚未开始挖掘。";
+            }
             pending.add(new Worker(order,bot,stamp,agreed.contract()));
         }
         var live=LIVE.computeIfAbsent(server,key->new LinkedHashMap<>());
         pending.forEach(worker->{
             ResidentBreaks.interrupt(server,worker.bot.getUuid());
             live.put(worker.bot.getUuid(),worker);
+            if(draft.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS)
+                LOG.info("SB_CHAT_WORK start=BINDING_WORK tool=IRON_PICKAXE_OR_BETTER method=STAIR_STEP origin={} bot={}",area.position(),worker.bot.getUuid());
             worker.record("已接工单 "+code+"，正在查看工具、工区与仓库。");
         });
-        return "工单 "+code+" 已派给 "+pending.size()+" 位 Bot，共用 "+draft.quota()+" 件目标；按实际入库数量统计。";
+        return "工单 "+code+" 已派给 "+pending.size()+" 位 Bot，共用 "+draft.quota()+" 件目标；"+(depot==null?"收获保留在 Bot 背包。":"按实际入库数量统计。");
     }
     static List<String> summaries(ServerPlayerEntity owner) {
         var workers=LIVE.get(owner.getServer());
         if(workers==null) return List.of();
         return workers.values().stream().filter(w->w.group().owner()==owner)
                 .map(w->"["+w.group().code()+"] "+w.bot.getName().getString()+" · "+
-                        w.order.delivered+"/"+w.group().draft().quota()+" 已入库 · "+w.fact).limit(24).toList();
+                        w.order.delivered+"/"+w.group().draft().quota()+(w.group().depot()==null?" 已保留 · ":" 已入库 · ")+w.fact).limit(24).toList();
+    }
+    static boolean stopEmployee(ServerPlayerEntity owner,UUID id) {
+        var live=LIVE.get(owner.getServer()); var w=live==null?null:live.get(id);
+        if(w==null || w.group().owner()!=owner) return false;
+        w.record("发起人取消了工单。"); w.stop(); live.remove(id,w); return true;
     }
     static boolean cancel(ServerPlayerEntity owner,String code) {
         var workers=LIVE.get(owner.getServer());
@@ -143,7 +159,7 @@ final class WorkAssignments {
         workers.values().removeIf(worker -> {
             var group=worker.group();
             if (group.world()!=world || !formerOwner.equals(group.owner().getUuid())
-                    || !WorkSites.touches(group.area(),parcel) && !WorkSites.touches(group.depot(),parcel)) return false;
+                    || !WorkSites.touches(group.area(),parcel) && (group.depot()==null || !WorkSites.touches(group.depot(),parcel))) return false;
             worker.stop(); // Also invalidates in-flight model callbacks.
             return true;
         });
@@ -153,7 +169,7 @@ final class WorkAssignments {
         if(w.stopped) return false;
         var g=w.group(); var world=g.world(); long now=world.getTime();
         if(w.order.delivered>=g.draft().quota()) {
-            w.record("已入库 "+w.order.delivered+" 件，工单完成。");
+            w.record((g.depot()==null?"背包已保留 ":"已入库 ")+w.order.delivered+" 件，工单完成。");
             if(!w.order.reported) {
                 w.order.reported=true;
                 tell(g,w.fact);
@@ -164,7 +180,7 @@ final class WorkAssignments {
             done(w,"工单过期、玩家离线或人员权限已变化。"); return false;
         }
         reconcilePickups(w);
-        boolean survival=ResidentSurvival.mustSuspend(w.bot) || ResidentSurvival.busy(world.getServer(),w.bot.getUuid());
+        boolean survival=AdvancedPriorities.survival(w.bot) || ResidentSurvival.busy(world.getServer(),w.bot.getUuid());
         if(survival || offShift(w)) {
             if(!w.resting) {
                 w.resting=true;
@@ -198,10 +214,15 @@ final class WorkAssignments {
             return true;
         }
         if(w.inFlight || now<w.next) return true;
-        if(w.idle>=3 || w.attempts>=80) { done(w,"未找到可继续的动作。"+w.fact); return false; }
+        if(w.idle>=3 || w.attempts>=(g.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS?2048:80)) { done(w,"未找到可继续的动作。"+w.fact); return false; }
         var choices=menu(w);
         if(choices.isEmpty()) {
             w.idle++; w.record(w.cargo>0?"存货无法送达，请检查箱子、路线或领地。":"附近无可见目标，或工具、路线、领地权限不可用。");
+            return true;
+        }
+        if(g.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS) {
+            w.attempts++;
+            act(w,choices.values().iterator().next());
             return true;
         }
         w.inFlight=true;
@@ -220,7 +241,7 @@ final class WorkAssignments {
                         w.stop();
                         return;
                     }
-                    if(offShift(w) || ResidentSurvival.mustSuspend(w.bot)) return;
+                    if(offShift(w) || AdvancedPriorities.survival(w.bot)) return;
                     var choice=choices.get(answer.orElse(""));
                     if(choice==null) { w.idle++; w.next=world.getTime()+40; w.record("动作模型没返回有效步骤，未执行。"); return; }
                     w.attempts++;
@@ -232,9 +253,9 @@ final class WorkAssignments {
 
     private static Map<String,Action> menu(Worker w) {
         var options=new LinkedHashMap<String,Action>();
-        var g=w.group(); var depot=g.depot().position(); var area=g.area();
+        var g=w.group(); var depot=g.depot()==null?null:g.depot().position(); var area=g.area();
         w.cargo=Math.min(w.cargo,Math.max(0,count(w)-w.original));
-        if(w.cargo>0 && WorkWalk.loaded(g.world(),depot) && !w.blocked.contains(depot) && LandAuthority.mayWork(w.bot,depot)) {
+        if(depot!=null && w.cargo>0 && WorkWalk.loaded(g.world(),depot) && !w.blocked.contains(depot) && LandAuthority.mayWork(w.bot,depot)) {
             if(WorkWalk.reachable(w.bot,depot)) options.put("deposit",new Action("deposit","将本次收获放入已确认箱子",null,-1,List.of()));
             else options.put("go_depot",new Action("walk","沿可行短路去已确认仓库",new BlockTarget(depot,g.world().getBlockState(depot)),-1,List.of()));
         }
@@ -242,9 +263,14 @@ final class WorkAssignments {
         var ready=nearbyItems(w,4).stream().filter(e->w.drops.containsKey(e.getUuid())).toList();
         var collectable=ready.stream().filter(item->item.squaredDistanceTo(w.bot)<=2.25).toList();
         if(!collectable.isEmpty()) options.put("pickup",new Action("pickup","捡起刚才自己采集的掉落物",null,-1,collectable));
-        else ready.stream().filter(e->area.covers(e.getBlockPos()) && !w.blocked.contains(e.getBlockPos())).findFirst().ifPresent(item->
+        else ready.stream().filter(e->workCovers(w,e.getBlockPos()) && !w.blocked.contains(e.getBlockPos())).findFirst().ifPresent(item->
                 options.put("walk_drop",new Action("walk_point","走到已知掉落物附近",
                         new BlockTarget(item.getBlockPos(),Blocks.AIR.getDefaultState()),-1,List.of())));
+        if(g.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS) {
+            if(!options.isEmpty()) return options;
+            stairMenu(w,options);
+            return options;
+        }
         var center=area.position();
         if(!area.covers(w.bot.getBlockPos()) && !w.blocked.contains(center) && WorkWalk.loaded(source,center))
             options.put("walk_area",new Action("walk_point","走到双方确认的工区中心",
@@ -280,12 +306,113 @@ final class WorkAssignments {
         return options;
     }
 
+    private static boolean ironTool(ItemStack stack) {
+        return (stack.isOf(Items.IRON_PICKAXE) || stack.isOf(Items.DIAMOND_PICKAXE) || stack.isOf(Items.NETHERITE_PICKAXE))
+                && (!stack.isDamageable() || stack.getDamage()<stack.getMaxDamage()-1);
+    }
+    private static int ironSlot(ServerPlayerEntity bot) {
+        for(int i=0;i<36;i++) if(ironTool(bot.getInventory().getStack(i))) return i;
+        return -1;
+    }
+    private static BlockPos stairPoint(Worker w,int index) {
+        var step=DiamondMinePlan.step(index);
+        return w.group().area().position().add(step.x(),step.y(),step.z());
+    }
+    private static boolean workCovers(Worker w,BlockPos p) {
+        if(w.group().draft().kind()!=ChatWorkOrder.Kind.MINE_DIAMONDS) return w.group().area().covers(p);
+        var area=w.group().area();
+        return Math.abs(p.getX()-area.position().getX())<=area.radius()
+                && Math.abs(p.getZ()-area.position().getZ())<=area.radius()
+                && p.getY()<=area.position().getY()+2 && p.getY()>=Math.max(w.group().world().getBottomY()+2,area.position().getY()-192);
+    }
+    private static boolean excavation(Worker w,BlockPos p,BlockState state) {
+        if(w.group().draft().kind()!=ChatWorkOrder.Kind.MINE_DIAMONDS || w.stairIndex>=192) return false;
+        var next=stairPoint(w,w.stairIndex+1);
+        return p.getX()==next.getX() && p.getZ()==next.getZ() && p.getY()>=next.getY() && p.getY()<=next.getY()+2
+                && (state.isOf(Blocks.STONE) || state.isOf(Blocks.DEEPSLATE) || state.isOf(Blocks.TUFF)
+                    || state.isOf(Blocks.GRANITE) || state.isOf(Blocks.DIORITE) || state.isOf(Blocks.ANDESITE));
+    }
+    /** Never cut a support, a block under our body, or open into fluid/falling material. */
+    private static boolean safeCut(Worker w,BlockPos p) {
+        var world=w.group().world(); var feet=w.bot.getBlockPos();
+        if(p.getX()==feet.getX() && p.getZ()==feet.getZ() && p.getY()<feet.getY()) return false;
+        for(int i=0;i<=192;i++) if(p.equals(stairPoint(w,i).down())) return false;
+        for(var near:BlockPos.iterate(p.add(-1,-1,-1),p.add(1,1,1))) {
+            if(!WorkWalk.loaded(world,near) || !world.getFluidState(near).isEmpty()) return false;
+        }
+        var above=world.getBlockState(p.up());
+        return !(above.getBlock() instanceof net.minecraft.block.FallingBlock) && !above.isOf(Blocks.LAVA)
+                && !world.getBlockState(p).hasBlockEntity();
+    }
+    private static boolean supported(Worker w,BlockPos p) {
+        var world=w.group().world(); var floor=p.down();
+        return WorkWalk.loaded(world,floor) && world.getBlockState(floor).isFullCube(world,floor)
+                && world.getFluidState(floor).isEmpty() && !world.getBlockState(floor).isOf(Blocks.MAGMA_BLOCK)
+                && !(world.getBlockState(floor).getBlock() instanceof net.minecraft.block.FallingBlock)
+                && LandAuthority.mayTraverse(w.bot,p);
+    }
+    private static void stairMenu(Worker w,Map<String,Action> options) {
+        var world=w.group().world();
+        int iron=ironSlot(w.bot);
+        var ore=Blocks.DIAMOND_ORE.getDefaultState();
+        if(iron<0) {
+            if(LiveWork.canCraftPickaxe(w.bot,ore)) {
+                LOG.info("SB_CHAT_WORK tool=IRON_PICKAXE step=CRAFT_PREPARE bot={}",w.bot.getUuid());
+                options.put("craft_tool",new Action("craft","用现有铁锭和木棍合成铁镐",new BlockTarget(w.bot.getBlockPos(),ore),-1,List.of()));
+            }
+            else { done(w,"需要可用铁镐或更好的镐，已停止；现有物品保留。"); w.stop(); }
+            return;
+        }
+        if(!ironTool(w.bot.getMainHandStack())) {
+            LiveWork.equip(w.bot,iron);
+            LOG.info("SB_CHAT_WORK tool=IRON_PICKAXE_OR_BETTER step=EQUIPPED method=STAIR_STEP bot={}",w.bot.getUuid());
+            w.record("已装备铁镐或更好的镐，准备阶梯矿道。");
+        }
+        if(w.bot.getInventory().getEmptySlot()<0) { done(w,"背包已满，已停止；收获保留。"); w.stop(); return; }
+        if(w.stairIndex<192 && w.bot.getBlockPos().equals(stairPoint(w,w.stairIndex+1))) w.stairIndex++;
+        var current=stairPoint(w,w.stairIndex);
+        if(!w.bot.getBlockPos().equals(current)) {
+            if(!w.blocked.contains(current) && supported(w,current))
+                options.put("stair_return",new Action("stair_walk","沿安全路线返回阶梯起点",new BlockTarget(current,Blocks.AIR.getDefaultState()),-1,List.of()));
+            return;
+        }
+        // Only exposed nearby ore; safeCut preserves all stair supports and the standing block.
+        for(var p:BlockPos.iterate(current.add(-2,-1,-2),current.add(2,2,2))) {
+            if(!workCovers(w,p) || !WorkWalk.loaded(world,p) || w.blocked.contains(p)) continue;
+            var state=world.getBlockState(p);
+            if(resourceBlock(ChatWorkOrder.Kind.MINE_DIAMONDS,state) && safeCut(w,p) && mayBreak(w,p) && WorkWalk.reachable(w.bot,p)) {
+                options.put("stair_ore",new Action("break","用铁镐采集阶梯旁的钻石矿",new BlockTarget(p.toImmutable(),state),iron,List.of()));
+                return;
+            }
+        }
+        if(w.stairIndex>=192) { done(w,"已到阶梯矿道安全深度上限，收获保留。"); w.stop(); return; }
+        var next=stairPoint(w,w.stairIndex+1);
+        if(!workCovers(w,next) || !supported(w,next)) { done(w,"阶梯前方无安全落脚点或越出工区，收获保留。"); w.stop(); return; }
+        for(int height=2;height>=0;height--) {
+            var p=next.up(height);
+            if(!WorkWalk.loaded(world,p)) return;
+            var state=world.getBlockState(p);
+            if(state.isAir()) continue;
+            if(w.blocked.contains(p) || !safeCut(w,p) || !mayBreak(w,p) || !WorkWalk.reachable(w.bot,p)
+                    || !(excavation(w,p,state) || resourceBlock(ChatWorkOrder.Kind.MINE_DIAMONDS,state))) {
+                done(w,"阶梯前方有危险、非矿道材料或权限受限，已停止；收获保留。"); w.stop(); return;
+            }
+            options.put("stair_cut",new Action("break","先清头部空间，再向前下降一级，禁止直井",new BlockTarget(p,state),iron,List.of()));
+            return;
+        }
+        if(!w.blocked.contains(next)) options.put("stair_step",new Action("stair_walk","沿阶梯向前下降一级",new BlockTarget(next,Blocks.AIR.getDefaultState()),-1,List.of()));
+    }
+
+    private static void trace(Worker w,String step) {
+        if (w.group().draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS)
+            ProfessionTrace.step(w.bot,dev.societybots.core.BotOccupation.Profession.MINER,step);
+    }
     private static void act(Worker w,Action action) {
         var target=action.target();
         switch(action.verb()) {
-            case "walk","walk_point" -> {
+            case "walk","walk_point","stair_walk" -> {
                 var p=target.position();
-                w.motion=(action.verb().equals("walk_point")?WorkWalk.toPoint(w.bot,p):WorkWalk.toInteraction(w.bot,p)).orElse(null);
+                w.motion=(action.verb().equals("stair_walk")?WorkWalk.toExactPoint(w.bot,p):action.verb().equals("walk_point")?WorkWalk.toPoint(w.bot,p):WorkWalk.toInteraction(w.bot,p)).orElse(null);
                 if(w.motion==null) { w.blocked.add(p); w.idle++; w.record("未找到到目标的短路线。"); }
                 else { w.idle=0; w.walkingTarget=p; w.record("开始实际走路。"); }
             }
@@ -323,14 +450,14 @@ final class WorkAssignments {
                 }
                 w.inventorySeen=count(w);
                 if(gain<=0) { w.idle++; w.record("掉落物没有进入背包；可能距离过远或背包已满。"); }
-                else { w.cargo+=gain; w.idle=0; w.record("实际拾取 "+gain+" 件。"); }
+                else { trace(w,"COLLECT"); w.cargo+=gain; if(w.group().depot()==null) w.order.delivered+=gain; w.idle=0; w.record("实际拾取 "+gain+" 件。"); }
             }
             case "deposit" -> {
                 int allowed=Math.min(w.group().draft().quota()-w.order.delivered,Math.min(w.cargo,Math.max(0,count(w)-w.original)));
                 int moved=WorkDelivery.deposit(w.bot,w.group().depot().position(),
                         item->resourceItem(w,item.toStack()),allowed);
                 if(moved<=0) { w.idle++; w.record("没有入库：箱子满、位置或访问权限变化。"); }
-                else { w.cargo-=moved; w.inventorySeen=count(w); w.order.delivered+=moved; w.idle=0; w.record("已实际入库 "+moved+" 件。"); }
+                else { trace(w,"DEPOSIT_OR_SELL"); w.cargo-=moved; w.inventorySeen=count(w); w.order.delivered+=moved; w.idle=0; w.record("已实际入库 "+moved+" 件。"); }
             }
         }
     }
@@ -354,6 +481,7 @@ final class WorkAssignments {
                     w.drops.put(entity.getUuid(),amount);
                 }
             }
+            trace(w,"MINE");
             w.lookWait=12;
         } else {
             w.blocked.add(target.position()); w.record("游戏没有允许破坏这个方块。");
@@ -375,7 +503,9 @@ final class WorkAssignments {
         int gained=Math.min(disappeared,Math.max(0,present-w.inventorySeen));
         w.inventorySeen=present;
         if(gained>0) {
+            trace(w,"COLLECT");
             w.cargo=Math.min(w.cargo+gained,Math.max(0,present-w.original));
+            if(w.group().depot()==null) w.order.delivered+=gained;
             w.idle=0;
             w.record("游戏拾取了本工单的 "+gained+" 件掉落物。");
         }
@@ -414,8 +544,10 @@ final class WorkAssignments {
     }
     private static boolean ready(Worker w,BlockTarget target) {
         var p=target.position(); var world=w.group().world();
-        return w.group().area().covers(p) && WorkWalk.reachable(w.bot,p) && mayBreak(w,p)
-                && resourceBlock(w.group().draft().kind(),target.state()) && world.getBlockState(p).equals(target.state());
+        return workCovers(w,p) && WorkWalk.reachable(w.bot,p) && mayBreak(w,p)
+                && (resourceBlock(w.group().draft().kind(),target.state()) || excavation(w,p,target.state()))
+                && (w.group().draft().kind()!=ChatWorkOrder.Kind.MINE_DIAMONDS || safeCut(w,p))
+                && world.getBlockState(p).equals(target.state());
     }
     private static boolean occupied(Worker w,BlockPos p) {
         var all=LIVE.get(w.group().world().getServer());
@@ -443,7 +575,7 @@ final class WorkAssignments {
         if(tool.isDamageable() && tool.getDamage()>=tool.getMaxDamage()-1) return false;
         if(w.group().draft().kind()==ChatWorkOrder.Kind.COLLECT_WOOD)
             return tool.isEmpty() || tool.getItem() instanceof net.minecraft.item.AxeItem;
-        return tool.isSuitableFor(block);
+        return ironTool(tool) && tool.isSuitableFor(block);
     }
     private static int tool(Worker w,BlockState block) {
         if(suitable(w,w.bot.getMainHandStack(),block)) return w.bot.getInventory().selectedSlot;

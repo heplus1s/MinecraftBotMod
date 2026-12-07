@@ -2,7 +2,6 @@ package dev.societybots.fabric;
 
 import dev.societybots.core.Employment;
 import dev.societybots.core.HomesteadRules;
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
@@ -41,6 +40,13 @@ final class VillageLandPurchases {
 
    static BlockPos pendingResidenceCenter(ServerWorld var0, UUID var1) {
       return pendingCenter(var0, var1, VillageLandPurchases.Scope.RESIDENCE);
+   }
+
+   static boolean homesteadChunk(ServerWorld world, UUID owner, int x, int z) throws IOException {
+      Intent intent = read(world, owner, Scope.HOMESTEAD);
+      return intent != null && intent.dimension.equals(dimension(world))
+         && Math.abs((long)(intent.anchor.getX() >> 4) - x) <= 1
+         && Math.abs((long)(intent.anchor.getZ() >> 4) - z) <= 1;
    }
 
    private static BlockPos pendingCenter(ServerWorld var0, UUID var1, VillageLandPurchases.Scope var2) {
@@ -304,15 +310,7 @@ final class VillageLandPurchases {
    }
 
    private static Properties settings() throws IOException {
-      Properties var0 = new Properties();
-      Path var1 = FabricLoader.getInstance().getConfigDir().resolve("societybots-homestead.properties");
-      if (Files.exists(var1)) {
-         try (BufferedReader var4 = Files.newBufferedReader(var1)) {
-            var0.load(var4);
-         }
-      }
-
-      return var0;
+      return ClaimPrices.settings(FabricLoader.getInstance().getConfigDir());
    }
 
    private static int claimSide(VillageLandPurchases.Scope var0, Properties var1) throws IOException {
@@ -325,12 +323,7 @@ final class VillageLandPurchases {
    }
 
    private static BigInteger fee(int var0, Properties var1) throws IOException {
-      BigInteger var2 = new BigInteger(var1.getProperty("initialClaimPricePerChunk", "32").strip());
-      if (var2.signum() > 0 && var2.bitLength() <= 30) {
-         return var2.multiply(BigInteger.valueOf(var0 * var0));
-      } else {
-         throw new IOException("Invalid initialClaimPricePerChunk");
-      }
+      return ClaimPrices.singleChunk(var1).multiply(BigInteger.valueOf(var0 * var0));
    }
 
    private static Path file(ServerWorld var0, UUID var1, VillageLandPurchases.Scope var2) {

@@ -35,6 +35,12 @@ public final class LightWork {
         return allowed(world,p,permit) && allowed(world,p.down(),permit);
     }
 
+    /** Accept farmland itself or its crop cell; keep the recorded source unchanged. */
+    public static BlockPos cropCell(ServerWorld world, BlockPos recorded, Predicate<BlockPos> permit) {
+        return allowed(world, recorded, permit) && world.getBlockState(recorded).isOf(Blocks.FARMLAND)
+            ? recorded.up() : recorded;
+    }
+
     public static Crop crop(ServerWorld world, BlockPos p, Predicate<BlockPos> permit) {
         if (!plot(world,p,permit)) return Crop.UNAVAILABLE;
         if (!world.getBlockState(p.down()).isOf(Blocks.FARMLAND)) return Crop.OTHER;

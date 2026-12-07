@@ -173,6 +173,12 @@ final class ConstructionWork {
       }
    }
 
+   static boolean stopEmployee(ServerPlayerEntity owner, UUID id) {
+      var live = ACTIVE.get(owner.getServer()); var build = live == null ? null : live.get(id);
+      if (build == null || build.owner != owner || build.done) return false;
+      finish(build, "已取消，保留实际已放置的方块。"); return true;
+   }
+
    static boolean cancel(ServerPlayerEntity var0, String var1) {
       Map<UUID, ConstructionWork.Build> var2 = ACTIVE.get(var0.getServer());
       if (var2 == null) {
@@ -376,13 +382,21 @@ final class ConstructionWork {
       } else {
          long var1 = var0.world.getTime();
          if (var1 < var0.expires && connected(var0)) {
-            boolean var3 = ResidentSurvival.mustSuspend(var0.bot) || ResidentSurvival.busy(var0.world.getServer(), var0.bot.getUuid());
+            boolean var3 = AdvancedPriorities.survival(var0.bot) || ResidentSurvival.busy(var0.world.getServer(), var0.bot.getUuid());
             if (!var3 && !offShift(var0)) {
                if (var0.resting) {
                   var0.resting = false;
                   ResidentBreaks.interrupt(var0.world.getServer(), var0.bot.getUuid());
                }
 
+               if (var0.cursor >= var0.cells.size()) {
+                  if (!authorized(var0)) { finish(var0, "人员权限已变化，未报告完成。"); return false; }
+                  ProfessionTrace.step(var0.bot, dev.societybots.core.BotOccupation.Profession.BUILDER, "VERIFY");
+                  boolean verified = var0.cells.stream().allMatch(cell -> WorkWalk.loaded(var0.world, cell.output())
+                        && var0.world.getBlockState(cell.output()).isOf(((BlockItem)var0.material).getBlock()));
+                  finish(var0, verified ? "放置完成，已复核全部方块。" : "复核失败：已放置方块发生变化。");
+                  return false;
+               }
                ConstructionWork.Cell var4 = var0.cell();
                if (!allowed(var0, var4)) {
                   finish(var0, "权限、支撑方块或目标位置变化，已停止。");
@@ -433,7 +447,7 @@ final class ConstructionWork {
                                  var0.asked = false;
                                  if (!connected(var0) || !allowed(var0, var4) || !authorized(var0)) {
                                     finish(var0, "权限已变化。");
-                                 } else if (!offShift(var0) && !ResidentSurvival.mustSuspend(var0.bot)) {
+                                 } else if (!offShift(var0) && !AdvancedPriorities.survival(var0.bot)) {
                                     String var5x;
                                     switch ((var5x = var4x.orElse("")).hashCode()) {
                                        case 106748167:
@@ -514,10 +528,11 @@ final class ConstructionWork {
          if (var6.isAccepted() && var0.world.getBlockState(var1.output()).isOf(((BlockItem)var0.material).getBlock())) {
             var2.swingHand(Hand.MAIN_HAND, true);
             var0.cursor++;
+            ProfessionTrace.step(var2, dev.societybots.core.BotOccupation.Profession.BUILDER, "PLACE");
             var0.invalidChoices = 0;
             var0.offeredMotion = false;
             if (var0.cursor >= var0.cells.size()) {
-               finish(var0, "放置完成。");
+               var0.next = var0.world.getTime() + 10L; // Verify on the next authorized tick.
             } else {
                LiveWork.assignmentFact(var0.owner, var0.bot, "已实际放置 " + var0.cursor + "/" + var0.cells.size() + " 格。");
                var0.next = var0.world.getTime() + 10L;
@@ -610,6 +625,7 @@ final class ConstructionWork {
    }
 
    private static void finish(ConstructionWork.Build var0, String var1) {
+      ProfessionTrace.step(var0.bot, dev.societybots.core.BotOccupation.Profession.BUILDER, "REPORT");
       stop(var0);
       String var2 = (var0.code == null ? "" : "工单 " + var0.code + "：") + var1 + " 实际已放置 " + var0.cursor + "/" + var0.cells.size() + " 格。";
       LiveWork.assignmentFact(var0.owner, var0.bot, var2);

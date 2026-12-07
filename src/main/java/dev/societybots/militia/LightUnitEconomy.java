@@ -489,8 +489,10 @@ public final class LightUnitEconomy {
    }
 
    static boolean beginBotPurchase(ServerPlayerEntity var0, LightUnitEntity var1) {
-      if (LightBuyerAccess.liveIndependent(var0)
+      if (IndependentAutonomy.mayRecruit(var0)
          && var1 != null
+         && !dev.societybots.fabric.LiveWars.recruitmentSealed(var0, var1.getBlockPos())
+         && IndependentAutonomy.mayApproachWorker(var0, var1.getBlockPos())
          && var1.isAlive()
          && !var1.busyCargo()
          && var0.getWorld() == var1.getWorld()
@@ -522,7 +524,7 @@ public final class LightUnitEconomy {
                         || var1x.sale() != null && var1x.sale().botBuyer() && var0.getUuid().equals(var1x.sale().buyer())
                   )
                   .count();
-               if (var7 >= 4L) {
+               if (!dev.societybots.core.NobleRecruitment.belowCap(dev.societybots.fabric.LiveNobility.rank(var2, var0.getUuid()), var7)) {
                   return false;
                } else {
                   UUID var9 = personalPurchaseOperation(var4.id(), var4.contract(), var0.getUuid(), var5);
@@ -703,7 +705,11 @@ public final class LightUnitEconomy {
 
    private static void autonomousPurchase(MinecraftServer var0) {
       for (ServerPlayerEntity var1 : var0.getPlayerManager().getPlayerList()) {
-         if (IndependentAutonomy.mayRecruit(var1)) {
+         if (LightBuyerAccess.liveIndependent(var1)) {
+            boolean allowed = IndependentAutonomy.mayRecruit(var1);
+            org.slf4j.LoggerFactory.getLogger("SocietyBots/Autonomy").info(
+                  "SB_RECRUIT bot={} status={}",var1.getName().getString(),allowed ? "ATTEMPT" : "POLICY_REFUSED");
+            if (!allowed) continue;
             ServerWorld var3 = var1.getServerWorld();
             var var4 = var3.getEntitiesByClass(
                LightUnitEntity.class,
@@ -716,9 +722,13 @@ public final class LightUnitEconomy {
                      && IndependentAutonomy.mayApproachWorker(var1, var2.getBlockPos());
                }
             );
+            if (var4.isEmpty()) org.slf4j.LoggerFactory.getLogger("SocietyBots/Autonomy").info(
+                  "SB_RECRUIT bot={} status=NO_NEARBY_WORKER",var1.getName().getString());
             if (!var4.isEmpty()) {
                var4.sort(Comparator.comparingDouble(var1x -> var1x.squaredDistanceTo(var1)));
-               beginBotPurchase(var1, (LightUnitEntity)var4.get(0));
+               boolean bought = beginBotPurchase(var1, (LightUnitEntity)var4.get(0));
+               org.slf4j.LoggerFactory.getLogger("SocietyBots/Autonomy").info(
+                     "SB_RECRUIT bot={} status={}", var1.getName().getString(), bought ? "RECRUITED" : "REFUSED_OR_PENDING");
                return;
             }
          }

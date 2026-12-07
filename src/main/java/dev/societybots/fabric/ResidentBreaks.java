@@ -31,7 +31,8 @@ final class ResidentBreaks {
                 if(now>=live.until() || !live.stamp().equals(SocietyBotsMod.ordinaryStamp(live.bot()))
                         || live.bot().isOnFire() || live.bot().hasVehicle() || ResidentSurvival.mustSuspend(live.bot())
                         || !ResidentLeisure.withinLeisureHours(live.scheme(),live.bot().getServerWorld().getTimeOfDay())
-                        || busy(server,cell.getKey())) { stop(live); iter.remove(); }
+                        || busy(server,cell.getKey())
+                        || AdvancedPriorities.level(live.bot()) != AdvancedArbitration.Level.FREE_AUTONOMY) { stop(live); iter.remove(); }
                 else if(live.walk()!=null) {
                     var outcome=live.walk().tick();
                     if(outcome!=WorkWalk.Result.MOVING) {
@@ -47,11 +48,13 @@ final class ResidentBreaks {
                 var journal=PayrollJournal.read(server.getSavePath(WorldSavePath.ROOT).resolve("societybots-payroll.tsv"));
                 for(var row:journal.entries()) {
                     var e=row.agreement();
-                    if(e.scheme()==Employment.Scheme.INDEPENDENT || entries.containsKey(e.bot()) || busy(server,e.bot())
+                    if(e.scheme()==Employment.Scheme.INDEPENDENT
+                            || WorkProgress.standby(e,HiredStandby.assigned(server,e.bot()))
+                            || entries.containsKey(e.bot()) || busy(server,e.bot())
                             || now<stamps.getOrDefault(e.bot(),0L)) continue;
                     var bot=server.getPlayerManager().getPlayer(e.bot());
                     var stamp=SocietyBotsMod.ordinaryStamp(bot);
-                    if(stamp==null || !bot.isOnGround() || bot.isOnFire() || bot.hasVehicle() || ResidentSurvival.mustSuspend(bot)) continue;
+                    if(stamp==null || AdvancedPriorities.level(bot) != AdvancedArbitration.Level.FREE_AUTONOMY || !bot.isOnGround() || bot.isOnFire() || bot.hasVehicle() || ResidentSurvival.mustSuspend(bot)) continue;
                     if(!ResidentLeisure.withinLeisureHours(e.scheme(),bot.getServerWorld().getTimeOfDay())) continue;
                     int roll=bot.getRandom().nextInt(100);
                     var traits=ResidentTraits.forId(e.bot());

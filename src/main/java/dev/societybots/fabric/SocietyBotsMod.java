@@ -106,6 +106,7 @@ public final class SocietyBotsMod implements ModInitializer {
    public void onInitialize() {
       BotLifecycle.install();
       BlueprintCatalog.install();
+      PackageSixCommands.install();
       WorkerNetwork.install();
       CavalryStable.install();
       LiveWork.install();
@@ -125,6 +126,7 @@ public final class SocietyBotsMod implements ModInitializer {
       LiveWars.install();
       BankPayroll.install();
       LiveHiring.install();
+      HiredStandby.install();
       LiveBuyout.install();
       LiveRedemption.install();
       FamilyRosterAccess.install();
@@ -355,7 +357,7 @@ public final class SocietyBotsMod implements ModInitializer {
                                     Optional var15 = ChatOrderIntake.contextualReply(var1, var4, var11, var7);
                                     if (var15.isPresent()) {
                                        var12 = (String)var15.orElseThrow();
-                                       var13 = ChatOrderIntake.contextualWorkers(var1);
+                                       var13 = ChatOrderIntake.contextualWorkers(var1, var12);
                                     } else {
                                        String var16 = var4.strip();
                                        if (!var16.contains("@") && !var16.contains("＠")) {

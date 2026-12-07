@@ -137,7 +137,8 @@ final class ResidentSurvival {
             var bot = server.getPlayerManager().getPlayer(id);
             if (active.containsKey(id) || bot == null || bot.isUsingItem()) continue;
             var stamp = SocietyBotsMod.ordinaryStamp(bot);
-            if (stamp == null || operational(server, id)) continue;
+            if (stamp == null || operational(server, id)
+                    || AdvancedPriorities.level(bot) != dev.societybots.core.AdvancedArbitration.Level.SELF_PRESERVATION) continue;
             var terrain = threats(bot);
             boolean unsafe = urgentDanger(bot) || !terrain.isEmpty();
             int hunger = bot.getHungerManager().getFoodLevel();
@@ -146,12 +147,16 @@ final class ResidentSurvival {
             long now = bot.getServerWorld().getTime();
             switch (action) {
                 case RETREAT -> {
+                    HiredStandby.yieldMotion(bot);
+                    IndependentAutonomy.yieldMotion(bot);
                     initialRetreat(bot, terrain).ifPresent(walk -> {
                         ResidentBreaks.interrupt(server, id);
                         active.put(id, new SelfCare(bot, bot.getServerWorld(), stamp, now + 55, walk, null));
                     });
                 }
                 case EAT -> {
+                    HiredStandby.yieldMotion(bot);
+                    IndependentAutonomy.yieldMotion(bot);
                     // Neither escaping nor eating may race a live contract or movement holder.
                     ResidentBreaks.interrupt(server, id);
                     LiveWork.equip(bot, food);
@@ -264,7 +269,7 @@ final class ResidentSurvival {
             var state = world.getBlockState(p);
             if (!state.isOf(Blocks.SWEET_BERRY_BUSH) || state.get(SweetBerryBushBlock.AGE) != 3) continue;
             if (!world.canPlayerModifyAt(bot,p) || !LandAuthority.mayWork(bot,p) || !WorkWalk.reachable(bot,p)) continue;
-            if (LightBuyerAccess.liveIndependent(bot) && !IndependentAutonomy.mayHarvest(bot, p)) continue;
+            if (AdvancedPriorities.eligible(bot) && !IndependentAutonomy.mayHarvest(bot, p)) continue;
             candidate = p.toImmutable();
             best = distance;
         }
@@ -326,7 +331,7 @@ final class ResidentSurvival {
         }
         exits.sort(Comparator.comparingDouble(Escape::clearance).reversed());
         for (var exit : exits) {
-            var walk = WorkWalk.toPoint(bot, exit.pos());
+            var walk = WorkWalk.toExactPoint(bot, exit.pos());
             if (walk.isPresent()) return Optional.of(new RouteRetreat(walk.orElseThrow()));
         }
         // A glass/stone-floor fire block or magma source has no legal pathfinder origin.

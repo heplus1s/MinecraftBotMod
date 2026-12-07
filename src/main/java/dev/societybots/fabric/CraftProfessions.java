@@ -70,6 +70,39 @@ final class CraftProfessions {
                     recipe("iron_sword","铁剑",Items.IRON_SWORD,1,"I/I/S",'I',Items.IRON_INGOT,'S',Items.STICK),
                     recipe("shield","盾牌",Items.SHIELD,1,"PIP/PPP/ P ",'P',PLANKS,'I',Items.IRON_INGOT))));
 
+    /** Stage 0 uses the same live-recipe planner and inventory commit as profession orders. */
+    static boolean stage0Craft(ServerPlayerEntity bot, Item output) {
+        Spec spec = output == Items.STONE_PICKAXE
+                ? recipe("stone_pickaxe","石镐",Items.STONE_PICKAXE,1,"CCC/ S / S ",'C',STONES,'S',Items.STICK)
+                : output == Items.FURNACE
+                ? recipe("furnace","熔炉",Items.FURNACE,1,"CCC/C C/CCC",'C',STONES)
+                : CATALOG.values().stream().flatMap(List::stream).filter(v -> v.output() == output).findFirst().orElse(null);
+        if (spec == null) return false;
+        var area = new WorkSites.Pin(WorkSites.Kind.AREA, bot.getServerWorld().getRegistryKey().getValue().toString(), bot.getBlockPos(), 4);
+        var table = findTable(bot, area);
+        return table != null && apply(bot, bot.getServerWorld(), area, table, spec);
+    }
+
+    /** Place only an inventory-owned vanilla station on a permitted, empty adjacent cell. */
+    static BlockPos stage0Place(ServerPlayerEntity bot, Item item) {
+        if (item != Items.CRAFTING_TABLE && item != Items.FURNACE) return null;
+        var area = new WorkSites.Pin(WorkSites.Kind.AREA, bot.getServerWorld().getRegistryKey().getValue().toString(), bot.getBlockPos(), 4);
+        for (var direction : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
+            var target = bot.getBlockPos().offset(direction);
+            if (!placeable(bot, area, target) || !IndependentAutonomy.mayHarvest(bot, target)) continue;
+            for (int slot = 0; slot < MAIN_SLOTS; slot++) {
+                var stack = bot.getInventory().getStack(slot);
+                if (!stack.isOf(item) || stack.hasNbt()) continue;
+                var block = item == Items.FURNACE ? Blocks.FURNACE : Blocks.CRAFTING_TABLE;
+                if (!bot.getServerWorld().setBlockState(target, block.getDefaultState())) return null;
+                stack.decrement(1);
+                bot.getInventory().markDirty();
+                return target.toImmutable();
+            }
+        }
+        return null;
+    }
+
     private CraftProfessions() {}
 
     static List<String> variants(Profession profession) {

@@ -159,7 +159,8 @@ public final class VillageSettlements extends PersistentState {
          SCAN.put(var0, var3 + 1);
          ServerPlayerEntity var4 = (ServerPlayerEntity)var2.get(Math.floorMod(var3, var2.size()));
          UUID var5 = var4.getUuid();
-         if (!BlueprintProjects.explicitBusy(var1, var5) && !ResidentSurvival.mustSuspend(var4)) {
+         if (!BlueprintProjects.explicitBusy(var1, var5)
+               && AdvancedPriorities.level(var4) == dev.societybots.core.AdvancedArbitration.Level.FREE_AUTONOMY) {
             VillageSettlements var6 = get(var0);
             VillageSettlements.Town var7 = var6.towns.get(var5);
             boolean var8 = LightBuyerAccess.liveIndependent(var4);
@@ -252,7 +253,8 @@ public final class VillageSettlements extends PersistentState {
                                                 var44,
                                                 var2x -> mayBuild(var0, var5, var2x)
                                              );
-                                             if (!var22.stream().anyMatch(var2x -> !var0.getBlockState(var2x.pos()).isAir() || var6.homeTaken(var0, var2x.pos()))) {
+                                             if (!var22.stream().anyMatch(var2x -> !var0.getBlockState(var2x.pos()).isAir() || var6.homeTaken(var0, var2x.pos())
+                                                 || OldHomeSales.reserved(var0, var2x.pos()))) {
                                                 Predicate<BlockPos> var23 = var2x -> mayBuild(var0, var5, var2x);
                                                 Map<Item, Integer> var24 = BlueprintCatalog.materials(var22);
                                                 long var25 = var24.values().stream().mapToLong(Integer::longValue).sum();
@@ -1458,9 +1460,11 @@ public final class VillageSettlements extends PersistentState {
                                  .anyMatch(
                                     var2x -> !var0.getBlockState(var2x.pos()).isAir()
                                        || var6.homeTaken(var0, var2x.pos())
+                                       || OldHomeSales.reserved(var0, var2x.pos())
                                        || BlueprintProjects.reserved(var0, var2x.pos())
                                  )
                               && var0.getBlockState(var20.down()).isSolidBlock(var0, var20.down())) {
+                              if (var7 != null && var1.equals(var2) && var7.next >= var7.queue.size()) OldHomeSales.remember(var0, var1, var7.tier, var7.queue);
                               var7 = new VillageSettlements.Home(var2, var20, var18.id(), var16, 0, var22, TerritoryTransferCleanup.bindingEpoch(var0));
                               var6.homes.put(var1, var7);
                               var6.markDirty();
@@ -1507,6 +1511,7 @@ public final class VillageSettlements extends PersistentState {
 
                var1.homes.put(var2, new VillageSettlements.Home(var3, var7.origin, var7.template, var7.tier, var9, var7.queue, var7.territoryEpoch));
                var1.markDirty();
+               if (var9 >= var7.queue.size()) OldHomeSales.completed(var0, var2);
                return null;
             }
          } else {
@@ -1636,6 +1641,7 @@ public final class VillageSettlements extends PersistentState {
                      }
 
                      var6.homes.put(var1, new VillageSettlements.Home(var2, var7.origin, var7.template, var7.tier, var7.next + 1, var7.queue, var7.territoryEpoch));
+                     if (var7.next + 1 >= var7.queue.size()) OldHomeSales.completed(var0, var1);
                      var6.markDirty();
                      return true;
                   }
@@ -1765,10 +1771,38 @@ public final class VillageSettlements extends PersistentState {
       return var1;
    }
 
+   static boolean currentHomeUsesChunk(ServerWorld world,UUID owner,int chunkX,int chunkZ) {
+      Home home=get(world).homes.get(owner);
+      return home!=null && home.queue.stream().anyMatch(c -> (c.pos().getX() >> 4) == chunkX && (c.pos().getZ() >> 4) == chunkZ);
+   }
+
    static BlockPos settledHome(ServerWorld world, UUID owner) {
       Home home = get(world).homes.get(owner);
       return home != null && owner.equals(home.permit()) && home.next() == home.queue().size()
          && available(world, home.origin()) && LandAuthority.ownsTitle(world, owner, home.origin()) ? home.origin() : null;
+   }
+
+   static Home verifiedHome(ServerWorld world, UUID owner, String template, BlockPos origin) {
+      var catalog=BlueprintCatalog.load(); var entry=catalog.get(template);
+      if(entry==null || entry.bucket().ordinal()<BlueprintCatalog.Bucket.T0.ordinal()
+            || entry.bucket().ordinal()>BlueprintCatalog.Bucket.T3.ordinal()) return null;
+      try {
+         var cells=BlueprintProjects.compile(catalog,List.of(new BlueprintCatalog.Module(template,0,0,0,0,"original")),origin,
+            pos -> available(world,pos) && LandAuthority.ownsTitle(world,owner,pos));
+         if(cells.isEmpty() || cells.stream().anyMatch(c -> !BlueprintProjects.stateMatches(c.state(),world.getBlockState(c.pos())))) return null;
+         return new Home(owner,origin,template,entry.bucket().ordinal()-BlueprintCatalog.Bucket.T0.ordinal(),cells.size(),cells,TerritoryTransferCleanup.bindingEpoch(world));
+      } catch(IllegalArgumentException invalid) { return null; }
+   }
+
+   static boolean registerCompletedHome(ServerPlayerEntity owner,String template,BlockPos origin) {
+      var world=owner.getServerWorld(); var home=verifiedHome(world,owner.getUuid(),template,origin);
+      if(home==null) return false;
+      var state=get(world); var prior=state.homes.get(owner.getUuid());
+      if(prior!=null && prior.next()<prior.queue().size()) return false;
+      if(prior!=null && !prior.origin().equals(origin) && owner.getUuid().equals(prior.permit()))
+         OldHomeSales.remember(world,owner.getUuid(),prior.tier(),prior.queue());
+      state.homes.put(owner.getUuid(),home); state.markDirty(); OldHomeSales.completed(world,owner.getUuid());
+      world.getPersistentStateManager().save(); return true;
    }
 
    static boolean autonomousWalking(ServerWorld world, UUID owner) {
@@ -1776,6 +1810,7 @@ public final class VillageSettlements extends PersistentState {
    }
 
    private static boolean buildFormalHome(ServerWorld var0, ServerPlayerEntity var1, boolean var2) {
+      if (var2) LOG.info("SB_SETTLE bot={} status=ATTEMPT",var1.getName().getString());
       MinecraftServer var3 = var0.getServer();
       UUID var4 = var1.getUuid();
       UUID var5 = var2 ? null : wagedEmployer(var3, var4);
@@ -1787,6 +1822,7 @@ public final class VillageSettlements extends PersistentState {
          boolean var8 = var5 != null && var7 != null && var7.next < var7.queue.size() && var5.equals(var7.permit);
          BlockPos var9 = personalResidence(var0, var6, var1, var5);
          if (var9 == null && !var8) {
+            if (var2) LOG.info("SB_SETTLE bot={} status=WAITING_LAND_OR_RESERVE",var1.getName().getString());
             return false;
          } else {
             UUID var10 = var9 != null ? var4 : var5;
@@ -1796,7 +1832,10 @@ public final class VillageSettlements extends PersistentState {
             } else {
                int var11 = var2 ? 1 : 2;
                VillageSettlements.HomeStep var12 = resolveHome(var0, var4, var10, var11, var1.getBlockPos(), inventoryStock(var1));
-               return var12 != null && applyHomeStep(var0, var1, var10, var11, var12);
+               boolean advanced = var12 != null && applyHomeStep(var0, var1, var10, var11, var12);
+               if (var2) LOG.info("SB_SETTLE bot={} status={}",var1.getName().getString(),
+                     settledHome(var0,var4) != null ? "SETTLED" : advanced ? "PROGRESS" : "WAITING_SITE_OR_MATERIALS");
+               return advanced;
             }
          }
       }
@@ -1815,7 +1854,9 @@ public final class VillageSettlements extends PersistentState {
                && SocietyBotsMod.isRegisteredOrdinary(var8)
                && var8.getServerWorld() == var0
                && !BlueprintProjects.explicitBusy(var3, var6)
-               && !ResidentSurvival.mustSuspend(var8)) {
+               && (LightBuyerAccess.liveIndependent(var8)
+                  ? dev.societybots.core.ProfessionChains.mayRun(AdvancedPriorities.level(var8))
+                  : !ResidentSurvival.mustSuspend(var8))) {
                boolean var9 = LightBuyerAccess.liveIndependent(var8);
                if (var9 || VillageSettlements.LayerTwo.eligible(var3, var6)) {
                   int var10 = var9 ? 1 : 2;
@@ -1852,6 +1893,8 @@ public final class VillageSettlements extends PersistentState {
             if (var9.isOf(var4.material) && var9.getCount() >= var4.count && !var9.hasNbt()) {
                if (placePrivateHome(var0, var5, var2, var3, var4.target, var9)) {
                   IndependentAutonomy.building(var1);
+                  if (var3 == 1) LOG.info("SB_SETTLE bot={} status={}",var1.getName().getString(),
+                        settledHome(var0,var5) != null ? "SETTLED" : "PROGRESS");
                   var10.markDirty();
                   var1.swingHand(Hand.MAIN_HAND, true);
                }
@@ -2181,7 +2224,8 @@ public final class VillageSettlements extends PersistentState {
                      && var3.getServerWorld() == var0
                      && !BlueprintProjects.explicitBusy(var2, (UUID)var2x.getKey())
                      && !ProfessionActions.busy(var2, (UUID)var2x.getKey())
-                     && !ResidentSurvival.busy(var2, (UUID)var2x.getKey())) {
+                     && !ResidentSurvival.busy(var2, (UUID)var2x.getKey())
+                     && AdvancedPriorities.level(var3) == dev.societybots.core.AdvancedArbitration.Level.FREE_AUTONOMY) {
                      WorkWalk.Result result = var4.tick();
                      if (result == WorkWalk.Result.MOVING) return false;
                      if (result == WorkWalk.Result.BLOCKED) IndependentAutonomy.buildingPathFailed(var3);
@@ -2398,7 +2442,7 @@ public final class VillageSettlements extends PersistentState {
             NbtList var7 = var26.getList("cells", 10);
             int var8 = var26.getInt("next");
             int var9 = var26.getInt("tier");
-            if (!var7.isEmpty() && var7.size() <= 500 && var8 >= 0 && var8 <= var7.size() && var9 >= 0 && var9 <= 2) {
+            if (!var7.isEmpty() && var7.size() <= 12000 && var8 >= 0 && var8 <= var7.size() && var9 >= 0 && var9 <= 3) {
                ArrayList var10 = new ArrayList(var7.size());
 
                for (int var11 = 0; var11 < var7.size(); var11++) {
@@ -2483,7 +2527,7 @@ public final class VillageSettlements extends PersistentState {
       return var1;
    }
 
-   private record Home(UUID permit, BlockPos origin, String template, int tier, int next, List<BlueprintCatalog.Cell> queue, long territoryEpoch) {
+   record Home(UUID permit, BlockPos origin, String template, int tier, int next, List<BlueprintCatalog.Cell> queue, long territoryEpoch) {
    }
 
    public record HomeStep(BlockPos target, Item material, int count) {

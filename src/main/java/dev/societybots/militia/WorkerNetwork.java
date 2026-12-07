@@ -31,6 +31,11 @@ public final class WorkerNetwork {
 
    public static void install() {
       LightUnitPopulation.install();
+      net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+         if (!(entity instanceof LightUnitEntity worker) || player.isSpectator()) return net.minecraft.util.ActionResult.PASS;
+         if (world.isClient) return net.minecraft.util.ActionResult.SUCCESS;
+         return worker.interactMob(player, hand);
+      });
       ServerPlayNetworking.registerGlobalReceiver(PANEL, (var0, var1, var2, var3, var4) -> {
          if (!var3.isReadable()) {
             var0.execute(() -> {

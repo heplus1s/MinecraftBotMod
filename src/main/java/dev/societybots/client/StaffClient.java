@@ -1,6 +1,7 @@
 package dev.societybots.client;
 
 import dev.societybots.core.BotOccupation;
+import dev.societybots.core.EmployeeBatch;
 import dev.societybots.core.PayrollWindow;
 import dev.societybots.core.Roster;
 import dev.societybots.core.SpawnPreset;
@@ -48,6 +49,8 @@ public final class StaffClient implements ClientModInitializer {
    private static final Identifier STAFF_OPEN = new Identifier("societybots", "staff_request_v1");
    private static final Identifier JOB_VIEW = new Identifier("societybots", "profession_view_v1");
    private static final Identifier JOB_ACTION = new Identifier("societybots", "profession_action_v1");
+   private static final Identifier EMPLOYEE_ACTION = new Identifier("societybots", "employee_batch_v1");
+   private static final Identifier EMPLOYEE_VIEW = new Identifier("societybots", "employee_roster_v1");
    private static final Identifier MANAGE = new Identifier("societybots", "staff_manage_v1");
    private static final Identifier SPAWN_LIGHT = new Identifier("societybots", "staff_manage_spawn_light_v1");
    private static final Identifier OPEN = new Identifier("societybots", "staff_open_family");
@@ -62,6 +65,21 @@ public final class StaffClient implements ClientModInitializer {
    @Override
    public void onInitializeClient() {
       WorkerClient.install();
+      ClientPlayNetworking.registerGlobalReceiver(EMPLOYEE_VIEW, (client, handler, buf, responder) -> {
+         try {
+            UUID token = buf.readUuid(); String notice = buf.readString(192); int count = buf.readVarInt();
+            if (count < 0 || count > EmployeeBatch.MAX) return;
+            var rows = new ArrayList<EmployeeRow>(); var ids = new HashSet<UUID>();
+            for (int i=0;i<count;i++) {
+               UUID id = buf.readUuid(); if (!ids.add(id)) return;
+               rows.add(new EmployeeRow(id, buf.readString(64), buf.readString(192)));
+            }
+            if (buf.isReadable()) return;
+            client.execute(() -> {
+               if (client.currentScreen instanceof ManagerScreen manager) manager.receiveEmployees(token, rows, notice);
+            });
+         } catch (RuntimeException malformed) { }
+      });
       StaffDetailsScreen.install();
       installView(VIEW, false, false, false, false);
       installView(CATALOG_VIEW, true, false, false, false);
@@ -215,12 +233,8 @@ public final class StaffClient implements ClientModInitializer {
                         } else if (var4x.currentScreen instanceof StaffClient.CurrencyScreen var9x) {
                            var2xx = var9x.parent.page;
                         } else if (var4x.currentScreen instanceof StaffClient.ManagerScreen var10) {
-                           if (var33.admin()) {
-                              var10.receiveStaff(var33);
-                              return;
-                           }
-
-                           var2xx = var10.parent.page;
+                           var10.receiveStaff(var33);
+                           return;
                         }
 
                         var4x.setScreen(new StaffClient.StaffScreen(var33, var2xx));
@@ -1033,9 +1047,14 @@ public final class StaffClient implements ClientModInitializer {
    private record ManagerRow(String name, SpawnPreset preset, boolean online) {
    }
 
-   private enum ManagerTab { FORMAL, LIGHT, ROSTER }
+   private record EmployeeRow(UUID id, String name, String status) {}
+   private enum ManagerTab { FORMAL, LIGHT, ROSTER, EMPLOYEES }
 
    private static final class ManagerScreen extends Screen {
+      private final Set<UUID> selectedEmployees = new HashSet<>();
+      private List<EmployeeRow> employees = List.of();
+      private UUID employeeToken;
+      private String workSite = "", workDestination = "", workVariant = "";
       private static final List<String> LIGHT_KINDS = List.of("自由民", "工人", "卫兵");
       private StaffClient.StaffScreen parent;
       private ManagerTab tab;
@@ -1047,10 +1066,11 @@ public final class StaffClient implements ClientModInitializer {
       private long submittedAt;
 
       ManagerScreen(StaffClient.StaffScreen parent, ManagerTab tab, int page) {
-         super(Text.literal("管理员 · Bot 生成与上线"));
+         super(Text.literal("BotMod · 员工与居民管理"));
          this.parent = parent;
          this.tab = tab;
          this.listPage = page;
+         if (tab == ManagerTab.EMPLOYEES) requestEmployees();
       }
 
       void receiveStaff(StaffClient.View view) {
@@ -1061,6 +1081,24 @@ public final class StaffClient implements ClientModInitializer {
          this.clearAndInit();
       }
 
+      void receiveEmployees(UUID token, List<EmployeeRow> rows, String message) {
+         this.employeeToken = token; this.employees = List.copyOf(rows);
+         this.selectedEmployees.retainAll(rows.stream().map(EmployeeRow::id).toList());
+         this.notice = message; this.submittedAt = 0L; this.clearAndInit();
+      }
+      private static void requestEmployees() {
+         if (!ClientPlayNetworking.canSend(EMPLOYEE_ACTION)) return;
+         var buf = PacketByteBufs.create(); buf.writeUuid(new UUID(0,0)); buf.writeByte(0);
+         ClientPlayNetworking.send(EMPLOYEE_ACTION, buf);
+      }
+      private List<ManagerTab> tabs() {
+         var tabs = new ArrayList<ManagerTab>();
+         if (this.parent.view.admin()) {
+            tabs.add(ManagerTab.FORMAL); if (this.lightSupported()) tabs.add(ManagerTab.LIGHT); tabs.add(ManagerTab.ROSTER);
+         }
+         if (ClientPlayNetworking.canSend(EMPLOYEE_ACTION)) tabs.add(ManagerTab.EMPLOYEES);
+         return tabs;
+      }
       private boolean waiting() { return this.submittedAt != 0L; }
 
       private boolean lightSupported() {
@@ -1077,6 +1115,7 @@ public final class StaffClient implements ClientModInitializer {
 
       private void openTab(ManagerTab next) {
          this.tab = next;
+         if (next == ManagerTab.EMPLOYEES) requestEmployees();
          this.listPage = 0;
          this.notice = "";
          this.clearAndInit();
@@ -1084,13 +1123,14 @@ public final class StaffClient implements ClientModInitializer {
 
       private int perPage() {
          var f = this.frame();
+         if (this.tab == ManagerTab.EMPLOYEES) return UiMetrics.visibleRows(100, f.footer() - 85, 23, 19, 8);
          return UiMetrics.visibleRows(72, f.footer() - 20, 23, 19, 8)
                 * (this.tab == ManagerTab.FORMAL ? this.columns() : 1);
       }
 
       private int columns() { return this.frame().width() >= 325 ? 3 : 2; }
       private List<SpawnPreset> presets() { return SpawnPreset.managerChoices(this.parent.view.expanded()); }
-      private int entries() { return this.tab == ManagerTab.FORMAL ? this.presets().size() : this.parent.view.roster().size(); }
+      private int entries() { return this.tab == ManagerTab.EMPLOYEES ? this.employees.size() : this.tab == ManagerTab.FORMAL ? this.presets().size() : this.parent.view.roster().size(); }
       private int maxPage() { return UiMetrics.lastPage(this.entries(), this.perPage()); }
 
       private void page(int step) {
@@ -1105,17 +1145,15 @@ public final class StaffClient implements ClientModInitializer {
       @Override
       protected void init() {
          var f = this.frame();
-         int tabs = this.lightSupported() ? 3 : 2;
          int sx = f.left() + 7, content = f.width() - 14;
-         int col = content / tabs;
-         this.addAction("生成正式 Bot", "在你现在的位置附近生成；可选择职业。", sx, 36, col - 3,
-               this.tab != ManagerTab.FORMAL && !this.waiting(), () -> this.openTab(ManagerTab.FORMAL));
-         if (this.lightSupported()) {
-            this.addAction("生成轻量 Bot", "在你现在的位置附近生成原版村民形态的单位。", sx + col, 36, col - 3,
-                  this.tab != ManagerTab.LIGHT && !this.waiting(), () -> this.openTab(ManagerTab.LIGHT));
+         var tabs = this.tabs(); int col = content / Math.max(1, tabs.size());
+         for (int i=0;i<tabs.size();i++) {
+            var next = tabs.get(i);
+            String label = switch(next) { case FORMAL -> "生成正式"; case LIGHT -> "生成轻量"; case ROSTER -> "登记 / 上线"; case EMPLOYEES -> "员工批量"; };
+            this.addAction(label, "切换管理列表。", sx+i*col, 36, col-3,
+                  this.tab != next && !this.waiting(), () -> this.openTab(next));
          }
-         this.addAction("已登记 / 上线", "按 Bot 已保存的位置恢复上线，不会创建新 Bot。", sx + col * (tabs - 1), 36, col - 3,
-               this.tab != ManagerTab.ROSTER && !this.waiting(), () -> this.openTab(ManagerTab.ROSTER));
+         if (this.tab == ManagerTab.EMPLOYEES) { this.initEmployees(f, sx, content); return; }
          if (this.tab == ManagerTab.LIGHT) {
             this.initLight(f, sx, content);
          } else {
@@ -1148,6 +1186,52 @@ public final class StaffClient implements ClientModInitializer {
                   this.listPage < this.maxPage() && !this.waiting(), () -> this.page(1));
          }
          this.addAction("返回", "返回人员管理。", f.right() - 66, f.footer(), 58, true, this::close);
+      }
+
+      private void initEmployees(UiMetrics.Frame f, int x, int w) {
+         String[] hints = {"工区 / 取货箱 / 托管地点", "目的箱", "正式派工类型"};
+         String[] values = {this.workSite, this.workDestination, this.workVariant};
+         for (int i=0;i<3;i++) {
+            final int field = i; int cw = w/3;
+            var input = new TextFieldWidget(this.textRenderer, x+i*cw, 72, cw-3, 19, Text.literal(hints[i]));
+            input.setMaxLength(64); input.setText(values[i]); input.setPlaceholder(Text.literal(hints[i]));
+            input.setEditable(!this.waiting()); input.setChangedListener(value -> {
+               if (field==0) this.workSite=value; else if(field==1) this.workDestination=value; else this.workVariant=value;
+            }); this.addDrawableChild(input);
+         }
+         this.listPage = Math.min(this.listPage, this.maxPage()); int per=this.perPage(), start=this.listPage*per;
+         for (int i=start;i<Math.min(start+per,this.entries());i++) {
+            var row = this.employees.get(i);
+            this.addAction((this.selectedEmployees.contains(row.id()) ? "[√] " : "[ ] ") + row.name() + " · " + row.status(),
+                  row.id()+" · "+row.status(), x, 100+(i-start)*23, w, !this.waiting(), () -> {
+                     if (!this.selectedEmployees.remove(row.id())) this.selectedEmployees.add(row.id()); this.clearAndInit();
+                  });
+         }
+         String[] labels={"待命", "停工", "派工·种地", "派工·搬运", "派工·正式", "召回营地", "开启托管", "关闭托管"};
+         EmployeeBatch.Command[] commands={EmployeeBatch.Command.STANDBY,EmployeeBatch.Command.STOP,EmployeeBatch.Command.FARM,
+               EmployeeBatch.Command.HAUL,EmployeeBatch.Command.SPECIALTY,EmployeeBatch.Command.RECALL,
+               EmployeeBatch.Command.MANAGED_ON,EmployeeBatch.Command.MANAGED_OFF};
+         for(int i=0;i<labels.length;i++) {
+            final var command=commands[i]; int cw=w/4;
+            this.addAction(labels[i], "对勾选员工执行；不兼容、无权限或不可用的单位会跳过或报告未完成。托管：管家填仓库名，军官填敌对据点名。",
+                  x+(i%4)*cw, f.footer()-64+(i/4)*23,cw-3,
+                  !this.waiting() && this.employeeToken!=null && !this.selectedEmployees.isEmpty(), () -> this.batch(command));
+         }
+         this.addAction("上一页", "翻页保留勾选。", x, f.footer(), 48, this.listPage>0 && !this.waiting(), () -> this.page(-1));
+         this.addAction("下一页", "翻页保留勾选。", x+51, f.footer(), 48, this.listPage<this.maxPage() && !this.waiting(), () -> this.page(1));
+         this.addAction("本页全选", "勾选当前页。", x+102, f.footer(), 62, !this.waiting(), () -> {
+            this.employees.stream().skip(start).limit(per).forEach(r -> this.selectedEmployees.add(r.id())); this.clearAndInit();
+         });
+         this.addAction("刷新", "重新获取服务器员工名单。", x+167, f.footer(), 44, !this.waiting(), ManagerScreen::requestEmployees);
+         this.addAction("返回", "返回人员管理。", f.right()-66, f.footer(), 58, true, this::close);
+      }
+      private void batch(EmployeeBatch.Command command) {
+         if(this.waiting() || this.employeeToken==null || this.selectedEmployees.isEmpty()) return;
+         var buf=PacketByteBufs.create(); buf.writeUuid(this.employeeToken); buf.writeByte(command.ordinal()+1);
+         buf.writeVarInt(this.selectedEmployees.size()); this.selectedEmployees.forEach(buf::writeUuid);
+         buf.writeString(this.workSite,64); buf.writeString(this.workDestination,64); buf.writeString(this.workVariant,64);
+         this.submittedAt=System.nanoTime(); this.notice="批量指令已发送，等待执行计数…";
+         ClientPlayNetworking.send(EMPLOYEE_ACTION,buf); this.clearAndInit();
       }
 
       private void initLight(UiMetrics.Frame f, int x, int w) {
@@ -1243,8 +1327,8 @@ public final class StaffClient implements ClientModInitializer {
          var f = this.frame();
          BotScreenUi.panel(context, f.left(), 6, f.right(), this.height - 6);
          BotScreenUi.title(context, this.textRenderer, this.title, f, 14);
-         int tabs = this.lightSupported() ? 3 : 2;
-         int slot = this.tab == ManagerTab.FORMAL ? 0 : this.tab == ManagerTab.LIGHT ? 1 : tabs - 1;
+         int tabs = Math.max(1, this.tabs().size());
+          int slot = Math.max(0, this.tabs().indexOf(this.tab));
          int cell = (f.width() - 14) / tabs;
          int marker = f.left() + 7 + slot * cell;
          context.fill(marker, 55, marker + cell - 3, 57, 0xFF71C9B7);
@@ -1252,14 +1336,15 @@ public final class StaffClient implements ClientModInitializer {
             case FORMAL -> "当前位置附近生成 · 正式居民 " + this.parent.view.roster().size() + " / " + Roster.MAX;
             case LIGHT -> "当前位置附近生成 · 选择类型、数量与归属";
             case ROSTER -> "已登记者按保存位置恢复上线";
+             case EMPLOYEES -> "已选 " + this.selectedEmployees.size() + " 名 · 正式 / 轻量员工统一下令";
          };
          BotScreenUi.label(context, this.textRenderer, location, f.left() + 8, 59, f.width() - 16, BotScreenUi.MUTED);
          if (this.tab != ManagerTab.LIGHT && this.entries() == 0) {
-            BotScreenUi.label(context, this.textRenderer, "暂无已登记的正式居民。", f.left() + 8, 80, f.width() - 16, BotScreenUi.MUTED);
+            BotScreenUi.label(context, this.textRenderer, this.tab == ManagerTab.EMPLOYEES ? "暂无直属员工。" : "暂无已登记的正式居民。", f.left() + 8, this.tab == ManagerTab.EMPLOYEES ? 104 : 80, f.width() - 16, BotScreenUi.MUTED);
          }
          if (this.tab != ManagerTab.LIGHT) {
             BotScreenUi.label(context, this.textRenderer, (this.listPage + 1) + " / " + (this.maxPage() + 1),
-                  f.left() + 126, f.footer() + 5, f.width() - 200, BotScreenUi.MUTED);
+                  f.left() + (this.tab == ManagerTab.EMPLOYEES ? 8 : 126), f.footer() + (this.tab == ManagerTab.EMPLOYEES ? -79 : 5), f.width() - 200, BotScreenUi.MUTED);
          }
          if (!this.notice.isBlank()) {
             BotScreenUi.label(context, this.textRenderer, this.notice, f.left() + 8, f.footer() - 16, f.width() - 16,
@@ -1334,16 +1419,16 @@ public final class StaffClient implements ClientModInitializer {
          if (var2) this.nav(extra++, cols, cell, "轻量单位", true, () -> WorkerClient.open(this));
          if (var3) this.nav(extra, cols, cell, "外交／爵位", true, () -> DiplomacyScreen.open(this));
 
-         if (this.view.admin() && ClientPlayNetworking.canSend(StaffClient.MANAGE)) {
+         if (ClientPlayNetworking.canSend(EMPLOYEE_ACTION) || this.view.admin() && ClientPlayNetworking.canSend(StaffClient.MANAGE)) {
             this.addDrawableChild(ButtonWidget.builder(Text.literal("Bot 管理"), var1x -> {
                if (this.client != null) {
-                  this.client.setScreen(new StaffClient.ManagerScreen(this, ManagerTab.FORMAL, 0));
+                  this.client.setScreen(new StaffClient.ManagerScreen(this, ClientPlayNetworking.canSend(EMPLOYEE_ACTION) ? ManagerTab.EMPLOYEES : ManagerTab.FORMAL, 0));
                }
             }).dimensions(this.left() + this.panel() - 61, 7, 59, 18).build());
          }
 
          if (ClientPlayNetworking.canSend(StaffClient.STAFF_OPEN)) {
-            int var8 = this.left() + this.panel() - (this.view.admin() ? 117 : 57);
+            int var8 = this.left() + this.panel() - (this.view.admin() || ClientPlayNetworking.canSend(EMPLOYEE_ACTION) ? 117 : 57);
             this.addDrawableChild(ButtonWidget.builder(Text.literal("刷新"), var0 -> StaffClient.requestStaff()).dimensions(var8, 7, 52, 18).build());
          }
 

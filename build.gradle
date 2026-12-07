@@ -1,7 +1,7 @@
 plugins {
     id 'fabric-loom' version '1.6.12'
 }
-version = '0.1.7'
+version = project.property('mod_version')
 group = 'dev.societybots'
 base { archivesName = 'societybots' }
 repositories { maven { url = 'https://maven.fabricmc.net/' }; mavenCentral() }
@@ -25,3 +25,10 @@ processResources {
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 
 test { useJUnitPlatform() }
+
+// Also run the pure-logic main harness from bash test.sh.
+tasks.register('coreChecks', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.societybots.core.Checks'
+}
