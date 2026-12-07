@@ -43,6 +43,50 @@ class IndependentAutonomyPolicyTest {
         assertFalse(IndependentAutonomyPolicy.countableStack(false, Set.of("Damage", "Enchantments")));
     }
 
+    @Test void creditsVanillaPickupAfterTrackedDropDisappears() {
+        assertEquals(5, IndependentAutonomyPolicy.harvestCredit(5, 0, 5, 0));
+    }
+
+    @Test void explicitCollectionAndLaterReconciliationCreditTheSamePickupOnce() {
+        int credited = IndependentAutonomyPolicy.harvestCredit(3, 2, 5, 0);
+        assertEquals(3, credited);
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(3, 2, 5, credited));
+    }
+
+    @Test void preexistingInventoryIsNotHarvestCredit() {
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(4, 12, 12, 0));
+        assertEquals(2, IndependentAutonomyPolicy.harvestCredit(4, 12, 14, 0));
+    }
+
+    @Test void creditCannotExceedTrackedDropsEvenWithMoreInventory() {
+        int credited = IndependentAutonomyPolicy.harvestCredit(4, 2, 20, 0);
+        assertEquals(4, credited);
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(4, 2, 21, credited));
+    }
+
+    @Test void inventoryDecreaseNeverCreatesNegativeOrReplacementCredit() {
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(5, 10, 7, 0));
+        int credited = IndependentAutonomyPolicy.harvestCredit(5, 10, 12, 0);
+        assertEquals(2, credited);
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(5, 10, 8, credited));
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(5, 10, 12, credited));
+        assertEquals(1, IndependentAutonomyPolicy.harvestCredit(5, 10, 13, credited));
+    }
+
+    @Test void partialPickupsCreditOnlyTheNewlyReceivedPortion() {
+        int credited = IndependentAutonomyPolicy.harvestCredit(2, 7, 9, 0);
+        assertEquals(2, credited);
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(2, 7, 9, credited));
+        int next = IndependentAutonomyPolicy.harvestCredit(5, 7, 12, credited);
+        assertEquals(3, next);
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(5, 7, 12, credited + next));
+    }
+
+    @Test void unreceivedDropsAndUnchangedTrackedDropsDoNotEarnCredit() {
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(5, 3, 3, 0));
+        assertEquals(0, IndependentAutonomyPolicy.harvestCredit(0, 3, 8, 0));
+    }
+
     @Test void switchesFromFailedTimberToWorkableOreInSamePass() {
         var attempts = new ArrayList<String>();
         assertTrue(IndependentAutonomyPolicy.choose(true, () -> { attempts.add("wood"); return false; },
