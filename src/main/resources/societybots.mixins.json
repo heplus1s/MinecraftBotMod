@@ -19,6 +19,7 @@
     "BotCombatEffects",
     "BotCombatInstantEffects",
     "BotCombatArrowContact",
-    "FormalFakeSavedData"
+    "FormalFakeSavedData",
+    "IndependentHarvestPickup"
   ]
 }

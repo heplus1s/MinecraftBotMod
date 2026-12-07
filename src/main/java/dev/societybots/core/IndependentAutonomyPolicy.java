@@ -15,11 +15,6 @@ public final class IndependentAutonomyPolicy {
         return nbtKeys.isEmpty() || (damageable && nbtKeys.size() == 1 && nbtKeys.contains("Damage"));
     }
 
-    /** Additional credit for tracked harvest output, bounded by both the drop count and net inventory gain. */
-    public static int harvestCredit(int expected, int baseline, int inventory, int alreadyCredited) {
-        return Math.max(0, Math.min(expected - alreadyCredited, inventory - baseline - alreadyCredited));
-    }
-
     public static boolean mayTraverse(boolean loaded, BooleanSupplier permitted, BooleanSupplier ordinaryGround) {
         return loaded && permitted.getAsBoolean() && ordinaryGround.getAsBoolean();
     }

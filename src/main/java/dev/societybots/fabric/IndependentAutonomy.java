@@ -5,6 +5,7 @@ import dev.societybots.core.Stage0Policy;
 import dev.societybots.core.AdvancedArbitration;
 import net.minecraft.block.entity.AbstractFurnaceBlockEntity;
 import dev.societybots.core.IndependentAutonomyPolicy;
+import dev.societybots.core.HarvestPickupLedger;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -58,8 +59,7 @@ public final class IndependentAutonomy {
     private static final int MARKET_STOCK = 4;
 
     private enum Goal { WOOD, ORE, IRON, FUEL, FOOD, MARKET, SCOUT }
-    private record Drops(Map<UUID, ItemStack> items, Map<Item, Integer> baseline,
-                         Map<Item, Integer> expected, Map<Item, Integer> credited, int until) {}
+    private record Drops(Map<UUID, ItemStack> items, int until) {}
 
     private record Job(Goal goal, BlockPos target, BlockState original, WorkWalk route, int deadline) {}
 
@@ -69,6 +69,7 @@ public final class IndependentAutonomy {
         final BlockPos start;
         final Map<BlockPos, Integer> retry = new HashMap<>();
         final Map<Item, Integer> gathered = new HashMap<>();
+        final HarvestPickupLedger<Item> harvestDrops;
         BlockPos furnace;
         AbstractFurnaceBlockEntity furnaceEntity;
         int pendingIron;
@@ -86,6 +87,7 @@ public final class IndependentAutonomy {
             this.bot = bot;
             this.world = bot.getServerWorld();
             this.start = bot.getBlockPos().toImmutable();
+            this.harvestDrops = new HarvestPickupLedger<>(bot.getUuid(), 1024, 6000);
         }
 
         void stop() {
@@ -110,6 +112,28 @@ public final class IndependentAutonomy {
 
     private static Session current(ServerPlayerEntity bot) {
         return SESSIONS.getOrDefault(bot.getServerWorld().getServer(), Map.of()).get(bot.getUuid());
+    }
+
+    /** The shared vanilla pickup point covers both collect() and later player collisions. */
+    public static void pickedUp(ServerPlayerEntity player, ItemEntity item, int before, int remaining) {
+        ServerWorld world = player.getServerWorld();
+        int now = world.getServer().getTicks();
+        for (Session s : SESSIONS.getOrDefault(world.getServer(), Map.of()).values()) {
+            if (s.world != world) continue;
+            var credit = s.harvestDrops.pickup(player.getUuid(), item.getUuid(), before, remaining, now);
+            if (credit != null && s.bot == player && sellable(credit.item())) {
+                s.gathered.merge(credit.item(), credit.count(), Integer::sum);
+                ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "COLLECT");
+            }
+        }
+    }
+
+    public static void mergedDrops(ItemEntity target, ItemEntity source, int moved, int sourceRemaining) {
+        if (!(target.getWorld() instanceof ServerWorld world) || !sellable(target.getStack().getItem())) return;
+        int now = world.getServer().getTicks();
+        for (Session s : SESSIONS.getOrDefault(world.getServer(), Map.of()).values()) {
+            if (s.world == world) s.harvestDrops.merge(target.getUuid(), source.getUuid(), moved, sourceRemaining, now);
+        }
     }
 
     static void yieldMotion(ServerPlayerEntity bot) {
@@ -205,6 +229,7 @@ public final class IndependentAutonomy {
                 s = new Session(bot);
                 sessions.put(id, s);
             }
+            s.harvestDrops.expire(now);
             var priority = AdvancedPriorities.level(bot);
             if (s.priority != priority) {
                 s.priority = priority;
@@ -460,16 +485,17 @@ public final class IndependentAutonomy {
         Box box = new Box(job.target()).expand(1);
         Set<UUID> before = new HashSet<>();
         for (ItemEntity item : s.world.getEntitiesByClass(ItemEntity.class, box, e -> !e.isRemoved())) before.add(item.getUuid());
-        Map<Item, Integer> baseline = Map.of(Items.COAL, count(s.bot, Items.COAL),
-                Items.RAW_IRON, count(s.bot, Items.RAW_IRON), Items.RAW_COPPER, count(s.bot, Items.RAW_COPPER));
         if (ownedOrUntouched(s.bot, job.target()) && matches(s.world, job.target(), state, job.goal())
                 && s.bot.interactionManager.tryBreakBlock(job.target())) {
             Map<UUID, ItemStack> drops = new HashMap<>();
             for (ItemEntity item : s.world.getEntitiesByClass(ItemEntity.class, box, e -> !e.isRemoved() && !before.contains(e.getUuid()))) {
                 if (drops.size() >= 8) break;
                 drops.put(item.getUuid(), item.getStack().copy());
+                if (sellable(item.getStack().getItem())) {
+                    s.harvestDrops.track(item.getUuid(), item.getStack().getItem(), item.getStack().getCount(), now);
+                }
             }
-            if (!drops.isEmpty()) s.drops = new Drops(drops, baseline, sellableDropCounts(drops), new HashMap<>(), now + REST);
+            if (!drops.isEmpty()) s.drops = new Drops(drops, now + REST);
             if (stage0Needed(s.bot)) LOG.info("SB_STAGE0 bot={} harvested={} pos={}",s.bot.getName().getString(),job.goal(),job.target());
             if (job.goal() == Goal.ORE) ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "MINE");
             LOG.info("BOT_AUTONOMY harvested {} {} {}", s.bot.getName().getString(), job.goal(), job.target());
@@ -497,27 +523,7 @@ public final class IndependentAutonomy {
             if (!item.isRemoved()) entry.setValue(item.getStack().copy());
             return item.isRemoved();
         });
-        // Both vanilla collision and the explicit pickup above reconcile against the same harvest baseline.
-        // While tracking is live, only vanished/reduced drop counts are eligible; expiry reconciles the full batch.
-        Map<Item, Integer> remaining = expired ? Map.of() : sellableDropCounts(drops.items());
-        drops.expected().forEach((type, expected) -> {
-            int credit = IndependentAutonomyPolicy.harvestCredit(expected - remaining.getOrDefault(type, 0),
-                    drops.baseline().get(type), count(s.bot, type), drops.credited().getOrDefault(type, 0));
-            if (credit > 0) {
-                drops.credited().merge(type, credit, Integer::sum);
-                s.gathered.merge(type, credit, Integer::sum);
-                ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "COLLECT");
-            }
-        });
         if (expired || drops.items().isEmpty()) s.drops = null;
-    }
-
-    private static Map<Item, Integer> sellableDropCounts(Map<UUID, ItemStack> items) {
-        Map<Item, Integer> counts = new HashMap<>();
-        for (ItemStack stack : items.values()) {
-            if (sellable(stack.getItem())) counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
-        }
-        return counts;
     }
 
     private static boolean sellable(Item item) {
