@@ -3,11 +3,46 @@ package dev.societybots.core;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class IndependentAutonomyPolicyTest {
+    @Test void countsStacksWithoutNbt() {
+        assertTrue(IndependentAutonomyPolicy.countableStack(false, Set.of()));
+        assertTrue(IndependentAutonomyPolicy.countableStack(true, Set.of()));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 37})
+    void countsDamageableStacksWithOnlyVanillaDamage(int damage) {
+        assertTrue(IndependentAutonomyPolicy.countableStack(true, Map.of("Damage", damage).keySet()));
+    }
+
+    @Test void rejectsDamageableStacksWithDamageAndOtherMetadata() {
+        for (String key : List.of("Enchantments", "display", "CustomName", "BlockEntityTag",
+                "ledger", "managed", "redemption", "RepairCost", "Unbreakable")) {
+            assertFalse(IndependentAutonomyPolicy.countableStack(true, Set.of("Damage", key)), key);
+        }
+    }
+
+    @Test void rejectsDamageableStacksWithOnlyDisplayOrName() {
+        assertFalse(IndependentAutonomyPolicy.countableStack(true, Set.of("display")));
+        assertFalse(IndependentAutonomyPolicy.countableStack(true, Set.of("CustomName")));
+    }
+
+    @Test void rejectsAnyNbtOnNonDamageableStacks() {
+        for (String key : List.of("Damage", "Enchantments", "display", "CustomName", "BlockEntityTag",
+                "ledger", "managed", "redemption")) {
+            assertFalse(IndependentAutonomyPolicy.countableStack(false, Set.of(key)), key);
+        }
+        assertFalse(IndependentAutonomyPolicy.countableStack(false, Set.of("Damage", "Enchantments")));
+    }
+
     @Test void switchesFromFailedTimberToWorkableOreInSamePass() {
         var attempts = new ArrayList<String>();
         assertTrue(IndependentAutonomyPolicy.choose(true, () -> { attempts.add("wood"); return false; },

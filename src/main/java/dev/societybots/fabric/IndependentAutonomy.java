@@ -720,7 +720,8 @@ public final class IndependentAutonomy {
         int count = 0;
         for (int slot = 0; slot < 36; slot++) {
             ItemStack stack = bot.getInventory().getStack(slot);
-            if (stack.isOf(item) && !stack.hasNbt()) count += stack.getCount();
+            if (stack.isOf(item) && IndependentAutonomyPolicy.countableStack(stack.isDamageable(),
+                    stack.hasNbt() ? stack.getNbt().getKeys() : Set.of())) count += stack.getCount();
         }
         return count;
     }

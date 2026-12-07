@@ -1,6 +1,7 @@
 package dev.societybots.core;
 
 import java.math.BigDecimal;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 
 /** Deterministic decisions shared by independent residents; no world or model access. */
@@ -8,6 +9,11 @@ public final class IndependentAutonomyPolicy {
     private static final int RETRY_TICKS = 100;
     private static final BigDecimal LIGHT_PURCHASE_PRICE = BigDecimal.TEN;
     private IndependentAutonomyPolicy() {}
+
+    /** Vanilla tool durability is ordinary inventory; all other NBT remains excluded from counts. */
+    public static boolean countableStack(boolean damageable, Set<String> nbtKeys) {
+        return nbtKeys.isEmpty() || (damageable && nbtKeys.size() == 1 && nbtKeys.contains("Damage"));
+    }
 
     public static boolean mayTraverse(boolean loaded, BooleanSupplier permitted, BooleanSupplier ordinaryGround) {
         return loaded && permitted.getAsBoolean() && ordinaryGround.getAsBoolean();
