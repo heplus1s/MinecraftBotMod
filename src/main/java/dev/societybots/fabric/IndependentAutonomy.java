@@ -2,6 +2,7 @@ package dev.societybots.fabric;
 
 import dev.societybots.core.CounterVisit;
 import dev.societybots.core.SurvivalSkills;
+import dev.societybots.core.SurvivalBrain;
 import dev.societybots.core.SurvivalSkills.Skill;
 import dev.societybots.core.SurvivalSkills.Status;
 import dev.societybots.core.DiamondMinePlan;
@@ -72,6 +73,8 @@ public final class IndependentAutonomy {
     private static final class Session {
         final ServerWorld world;
         final ServerPlayerEntity bot;
+        final SurvivalBrain brain;
+        final ArrayDeque<String> recentBlocks = new ArrayDeque<>();
         final Map<BlockPos, Integer> retry = new HashMap<>();
         final Map<Item, Integer> gathered = new HashMap<>();
         final HarvestPickupLedger<Item> harvestDrops;
@@ -105,6 +108,7 @@ public final class IndependentAutonomy {
         Session(ServerPlayerEntity bot) {
             this.bot = bot;
             this.world = bot.getServerWorld();
+            this.brain = new SurvivalBrain(bot.getServer().getTicks());
             this.harvestDrops = new HarvestPickupLedger<>(bot.getUuid(), 1024, 6000);
         }
 
@@ -115,6 +119,12 @@ public final class IndependentAutonomy {
             if (pickupWalk != null) pickupWalk.stop();
             pickupWalk = null;
         }
+
+        void retire() {
+            brain.interrupt(world.getServer().getTicks());
+            SocietyBotsMod.cancelSurvivalDecision(bot.getUuid());
+            stop();
+        }
     }
 
     private IndependentAutonomy() {}
@@ -122,10 +132,14 @@ public final class IndependentAutonomy {
     static void install() {
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             var sessions = SESSIONS.remove(server);
-            if (sessions != null) sessions.values().forEach(Session::stop);
+            if (sessions != null) sessions.values().forEach(Session::retire);
         });
         ServerTickEvents.START_SERVER_TICK.register(server -> SESSIONS.getOrDefault(server, Map.of()).values().forEach(s -> {
-            if (s.job != null && (!AdvancedPriorities.eligible(s.bot) || preempted(s.bot))) s.stop();
+            if (!AdvancedPriorities.eligible(s.bot) || preempted(s.bot)) {
+                s.brain.interrupt(server.getTicks());
+                SocietyBotsMod.cancelSurvivalDecision(s.bot.getUuid());
+                s.stop();
+            }
         }));
         ServerTickEvents.END_SERVER_TICK.register(IndependentAutonomy::tick);
     }
@@ -145,7 +159,7 @@ public final class IndependentAutonomy {
         var sessions = SESSIONS.computeIfAbsent(bot.getServer(), unused -> new HashMap<>());
         Session s = sessions.get(bot.getUuid());
         if (s == null || s.bot != bot || s.world != bot.getServerWorld()) {
-            if (s != null) s.stop();
+            if (s != null) s.retire();
             s = new Session(bot);
             sessions.put(bot.getUuid(), s);
         }
@@ -162,6 +176,8 @@ public final class IndependentAutonomy {
     }
 
     private static void beginSkill(Session s, Skill skill, int now) {
+        s.brain.interrupt(now);
+        SocietyBotsMod.cancelSurvivalDecision(s.bot.getUuid());
         s.skill = skill;
         s.skillDeadline = now + 6000;
         s.harvested = 0;
@@ -174,6 +190,10 @@ public final class IndependentAutonomy {
         if (s.skill != null) {
             s.result = new SurvivalSkills.Result(s.skill, status, reason, now);
             LOG.info("SB_SKILL bot={} skill={} status={} reason={}", s.bot.getName().getString(), s.skill.id(), status, reason);
+            if (status != Status.SUCCESS) {
+                s.recentBlocks.addLast(s.skill.id() + ":" + reason);
+                while (s.recentBlocks.size() > 4) s.recentBlocks.removeFirst();
+            }
         }
         s.skill = null;
         s.tree.clear();
@@ -186,7 +206,21 @@ public final class IndependentAutonomy {
         var server = bot.getServer(); var id = bot.getUuid();
         return HiredStandby.assigned(server, id) || WorkAssignments.busy(server, id)
                 || LiveWork.busy(server, id) || ConstructionWork.busy(server, id) || MilitaryWork.busy(server, id)
-                || BlueprintProjects.explicitBusy(server, id) || ProfessionActions.busy(server, id);
+                || BlueprintProjects.explicitBusy(server, id) || ProfessionActions.busy(server, id)
+                || QuickWarOrders.hasOrder(server, id) || ChatOrderIntake.pendingOrder(server, id)
+                || LiveWork.pendingOrder(server, id) || ProfessionActions.pendingOrder(server, id)
+                || SocietyBotsMod.pendingChatOrder(bot);
+    }
+
+    /** Call when an authorized explicit order is accepted, before its first action/model request. */
+    static void playerOrder(ServerPlayerEntity bot) {
+        if (bot == null || bot.getServer() == null || !bot.getServer().isOnThread()) return;
+        Session s = current(bot);
+        if (s == null) return;
+        int now = bot.getServer().getTicks();
+        s.brain.interrupt(now);
+        SocietyBotsMod.cancelSurvivalDecision(bot.getUuid());
+        finishSkill(s, Status.BLOCKED, "player_order", now);
     }
 
     static String diagnostic(ServerPlayerEntity bot) {
@@ -197,7 +231,8 @@ public final class IndependentAutonomy {
         return "decision=" + decision + " skill=" + (s.skill == null ? "none" : s.skill.id())
             + " routine=" + routine + " target=" + (s.job == null ? "none" : s.job.target())
             + " block_reason=" + s.blockReason + " next_plan_tick=" + s.next
-            + " last_result=" + (s.result == null ? "none" : s.result.id()+":"+s.result.status()+":"+s.result.reason());
+            + " last_result=" + (s.result == null ? "none" : s.result.id()+":"+s.result.status()+":"+s.result.reason())
+            + s.brain.diagnostic();
     }
 
     /** The shared vanilla pickup point covers both collect() and later player collisions. */
@@ -311,7 +346,7 @@ public final class IndependentAutonomy {
             present.add(id);
             Session s = sessions.get(id);
             if (s == null || s.bot != bot || s.world != bot.getServerWorld()) {
-                if (s != null) s.stop();
+                if (s != null) s.retire();
                 s = new Session(bot);
                 sessions.put(id, s);
             }
@@ -323,6 +358,8 @@ public final class IndependentAutonomy {
                 LOG.info("SB_ARBITRATION bot={} level={}",bot.getName().getString(),priority);
             }
             if (preempted(bot)) {
+                s.brain.interrupt(now);
+                SocietyBotsMod.cancelSurvivalDecision(bot.getUuid());
                 if (s.skill == Skill.FORAGE_AND_EAT && !explicitOrder(bot)
                         && (ResidentSurvival.busy(server, id) || bot.isUsingItem())) {
                     s.stop();
@@ -343,16 +380,70 @@ public final class IndependentAutonomy {
                 advance(s, now);
             } else if (s.drops != null) {
                 collect(s, now);
-            } else if (now >= s.next) {
+            } else if (s.skill != null && now >= s.next) {
                 plan(s, now);
             }
+            think(s, now);
         }
         sessions.entrySet().removeIf(entry -> {
             if (present.contains(entry.getKey())) return false;
-            entry.getValue().stop();
+            entry.getValue().retire();
             return true;
         });
         if (sessions.isEmpty()) SESSIONS.remove(server);
+    }
+
+    private static void think(Session s, int now) {
+        boolean running = s.skill != null || s.job != null || s.drops != null;
+        if (!s.brain.ready(now, running, preempted(s.bot), lastSkillResult(s.bot))) return;
+        var snapshot = snapshot(s, now);
+        if (!SocietyBotsMod.survivalModelEnabled() || !s.brain.modelReady(now)) {
+            applyDecision(s, s.brain.rules(now, snapshot,
+                    SocietyBotsMod.survivalModelEnabled() ? "model_cooldown" : "disabled"));
+            return;
+        }
+        var ticket = s.brain.begin(now, s.result);
+        var bot = s.bot;
+        var server = s.world.getServer();
+        var stamp = SocietyBotsMod.ordinaryStamp(bot);
+        SocietyBotsMod.requestSurvivalDecision(bot.getUuid(), snapshot.json()).whenComplete((reply, error) ->
+            server.execute(() -> {
+                int tick = server.getTicks();
+                boolean valid = current(bot) == s && bot.getServerWorld() == s.world
+                        && server.getPlayerManager().getPlayer(bot.getUuid()) == bot && bot.isAlive()
+                        && java.util.Objects.equals(stamp, SocietyBotsMod.ordinaryStamp(bot))
+                        && AdvancedPriorities.eligible(bot) && !preempted(bot)
+                        && s.skill == null && s.job == null && s.drops == null;
+                if (!valid) s.brain.interrupt(tick);
+                s.brain.complete(ticket, tick, error == null ? reply : new SurvivalBrain.Reply("", "request_failed"),
+                        valid ? snapshot(s, tick) : snapshot).ifPresent(decision -> applyDecision(s, decision));
+            }));
+    }
+
+    private static SurvivalBrain.Snapshot snapshot(Session s, int now) {
+        int food = 0;
+        for (int slot = 0; slot < 36; slot++) {
+            var stack = s.bot.getInventory().getStack(slot);
+            if (stack.isFood()) food += stack.getCount();
+        }
+        boolean toolsMissing = stage0Needed(s.bot);
+        boolean home = VillageSettlements.settledHome(s.world, s.bot.getUuid()) != null;
+        int stock = now < s.nextTrade ? 0 : s.gathered.entrySet().stream()
+                .filter(e -> e.getValue() >= MARKET_STOCK && count(s.bot, e.getKey()) >= MARKET_STOCK)
+                .mapToInt(e -> Math.min(e.getValue(), count(s.bot, e.getKey()))).sum();
+        return new SurvivalBrain.Snapshot(s.skill == null ? "none" : s.skill.id(), s.result,
+                timber(s.bot), resourceStock(s.bot), food, s.bot.getHungerManager().getFoodLevel(),
+                toolsMissing, WorldCounters.rememberedShopAvailable(s.bot), stock, home,
+                toolsMissing ? "starter_tools" : home ? "paid_worker_or_nobility" : "home_purchase_or_build",
+                new ArrayList<>(s.recentBlocks));
+    }
+
+    private static void applyDecision(Session s, SurvivalBrain.Decision decision) {
+        // requestSkill rechecks the live authority, self-care, inventory and execution gates.
+        var result = requestSkill(s.bot, decision.choice().skill().id());
+        if (result.status() != Status.RUNNING) s.blockReason = result.reason();
+        LOG.info("SB_BRAIN bot={} source={} skill={} accepted={} fallback={}", s.bot.getName().getString(),
+                decision.source(), decision.choice().skill().id(), result.status(), decision.failure());
     }
 
     private static void plan(Session s, int now) {
@@ -361,16 +452,6 @@ public final class IndependentAutonomy {
         s.next = now + REST;
         BlockPos home = VillageSettlements.settledHome(s.world, s.bot.getUuid());
         BlockPos anchor = home == null ? s.bot.getBlockPos() : home;
-        if (s.skill == null) {
-            Skill next = ResidentSurvival.needsForage(s.bot) ? Skill.FORAGE_AND_EAT
-                    : s.result != null && s.result.status() == Status.MISSING && s.result.skill() != Skill.EXPLORE_WILDERNESS
-                        ? Skill.EXPLORE_WILDERNESS
-                    : stage0Needed(s.bot) ? Skill.CRAFT_AND_SMELT
-                    : now >= s.nextTrade && s.gathered.values().stream().anyMatch(n -> n >= MARKET_STOCK) ? Skill.SELL_AT_SHOP
-                    : timber(s.bot) < 16 ? Skill.CHOP_TREE
-                    : s.cursor++ % 4 == 0 ? Skill.ADVANCE_CAREER : Skill.MINE_RESOURCE;
-            beginSkill(s, next, now);
-        }
         if ((s.skill == Skill.CHOP_TREE || s.skill == Skill.MINE_RESOURCE)
                 && s.bot.getInventory().getEmptySlot()<0) {
             finishSkill(s,Status.MISSING,"inventory_space",now);

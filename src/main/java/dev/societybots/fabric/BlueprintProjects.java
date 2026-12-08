@@ -83,6 +83,7 @@ public final class BlueprintProjects extends PersistentState {
             say(var0, var1.getGameProfile().getName(), "我正在看图，请稍候。");
             return true;
          } else {
+            IndependentAutonomy.playerOrder(var1);
             if (!SocietyBotsMod.requestBlueprint(var1.getUuid(), var3, var9, var10x -> var8.execute(() -> {
                var10.remove(var1.getUuid());
                if (var8.getPlayerManager().getPlayer(var0.getUuid()) == var0 && var0.getServerWorld() == var7) {
@@ -438,6 +439,7 @@ public final class BlueprintProjects extends PersistentState {
                   say(var1, var8, var14.getMessage());
                }
 
+               IndependentAutonomy.playerOrder(var2);
                var7.projects.put(var9.id, var9);
                var7.markDirty();
                reportMaterials(var1, var8, "总需求", var15);

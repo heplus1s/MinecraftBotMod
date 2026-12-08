@@ -182,6 +182,7 @@ final class MilitaryWork {
             && WorkWalk.loaded(var7.getServerWorld(), var2.position())) {
             MilitaryWork.Patrol var9 = new MilitaryWork.Patrol(var0, var7, var8, var1, var2, var3, var4, new MilitaryWork.Report());
             ResidentBreaks.interrupt(var5, var6);
+            IndependentAutonomy.playerOrder(var7);
             LIVE.computeIfAbsent(var5, var0x -> new HashMap<>()).put(var6, var9);
             var9.record("已接任务：" + var3 + "，尚未到据点。");
             return "军官已收到 " + var3 + " 的工单，将自行决定骑乘、徒步或暂缓；到达前不报告结果。";
@@ -225,6 +226,7 @@ final class MilitaryWork {
             }
             patrol.marchChosen = true;
             ResidentBreaks.interrupt(owner.getServer(), target.getUuid());
+            IndependentAutonomy.playerOrder(target);
             LIVE.computeIfAbsent(owner.getServer(), s -> new HashMap<>()).put(target.getUuid(), patrol);
             patrol.record("已接受托管军官召集，前往登记据点观察并驻守。");
             ManagedEmployees.log(officer, "GUARD_ASSIGNED", 1);
@@ -381,6 +383,7 @@ final class MilitaryWork {
                                  if (var11.cavalry) ProfessionTrace.step(var6, BotOccupation.Profession.CAVALRY, "MOUNT");
                                  var11.marchChosen = true;
                                  ResidentBreaks.interrupt(var2, var5);
+                                 IndependentAutonomy.playerOrder(var6);
                                  var8x.put(var5, var11);
                                  var0.report.combined = true;
                                  var11.record("已接受军官命令，前往确认过的据点。");

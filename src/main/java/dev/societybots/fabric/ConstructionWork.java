@@ -333,6 +333,7 @@ final class ConstructionWork {
                         return say(var0, "方案和另一份正在执行的放置任务重叠，未派工。");
                      } else {
                         ResidentBreaks.interrupt(var10, var14);
+                        IndependentAutonomy.playerOrder(var1);
                         var26.put(var14, var24);
                         var0.sendMessage(
                            Text.literal(

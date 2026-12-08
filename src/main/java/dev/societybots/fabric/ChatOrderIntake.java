@@ -42,6 +42,14 @@ final class ChatOrderIntake {
     private record BlockPosOverride(net.minecraft.util.math.BlockPos position) {}
     private record Pending(WeakReference<ServerPlayerEntity> owner,String code,ChatWorkOrder.Draft draft,SiteAnchor anchor,long deadline,BlockPosOverride target) {}
 
+    static boolean pendingOrder(MinecraftServer server,UUID bot) {
+        return THREADS.getOrDefault(server,Map.of()).values().stream().anyMatch(p -> {
+            var owner=p.owner().get();
+            return p.draft().workers().contains(bot) && owner!=null && server.getOverworld().getTime()<p.deadline()
+                    && server.getPlayerManager().getPlayer(owner.getUuid())==owner && canAsk(owner,p.draft());
+        });
+    }
+
     static boolean handle(ServerPlayerEntity sender,String text,Map<String,UUID> names) {
         var server=sender.getServer();
         if(server==null || !server.isOnThread() || !sender.isAlive()
@@ -129,6 +137,7 @@ final class ChatOrderIntake {
         threads.remove(key(newOrder)); // Replace only this owner–worker thread; never inherit old answers.
         if(threads.size()>=64) { reply(sender,"等待处理的工单太多，请过一会重试。"); return true; }
         threads.put(key(newOrder),newOrder);
+        draft.workers().forEach(id -> IndependentAutonomy.playerOrder(server.getPlayerManager().getPlayer(id)));
         describe(sender,newOrder);
         return true;
     }

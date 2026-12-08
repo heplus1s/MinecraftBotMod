@@ -32,6 +32,7 @@ final class LiveWork {
         final Map<UUID, Dig> digging=new HashMap<>();
         final Map<UUID, Approach> walking=new HashMap<>();
         final Map<UUID, WorkFact> facts=new HashMap<>();
+        final Map<UUID, Integer> pending=new HashMap<>();
         long revision;
     }
     private record WorkFact(UUID owner, ResidentAuthority.Stamp stamp, String result) {}
@@ -44,6 +45,10 @@ final class LiveWork {
     static boolean busy(MinecraftServer server,UUID id) {
         var state=STATES.get(server);
         return state!=null && (state.walking.containsKey(id) || state.digging.containsKey(id));
+    }
+    static boolean pendingOrder(MinecraftServer server,UUID id) {
+        var state=STATES.get(server);
+        return state!=null && state.pending.getOrDefault(id,0)>server.getTicks();
     }
     @SuppressWarnings("resource") // Minecraft owns the server lifetime.
     static void assignmentFact(ServerPlayerEntity owner,ServerPlayerEntity bot,String text) {
@@ -98,7 +103,7 @@ final class LiveWork {
         var stamp=SocietyBotsMod.ordinaryStamp(bot);
         if (stamp==null) return error(source,"需要已登记在线的生存 Bot。");
         var state=STATES.computeIfAbsent(server,key->new State());
-        if (LiveBuyout.locked(server,bot.getUuid()) || LiveRedemption.locked(server,bot.getUuid()) || WorkAssignments.busy(server,bot.getUuid()) || ConstructionWork.busy(server,bot.getUuid()) || MilitaryWork.busy(server,bot.getUuid()) || busy(server,bot.getUuid())) return error(source,"此 Bot 正在处理一个区块。");
+        if (LiveBuyout.locked(server,bot.getUuid()) || LiveRedemption.locked(server,bot.getUuid()) || WorkAssignments.busy(server,bot.getUuid()) || ConstructionWork.busy(server,bot.getUuid()) || MilitaryWork.busy(server,bot.getUuid()) || busy(server,bot.getUuid()) || pendingOrder(server,bot.getUuid())) return error(source,"此 Bot 正在处理一个区块。");
         ResidentBreaks.interrupt(server,bot.getUuid());
         var hit=human.raycast(5,1,false);
         if (!(hit instanceof net.minecraft.util.hit.BlockHitResult h) || hit.getType()!=HitResult.Type.BLOCK)
@@ -115,9 +120,12 @@ final class LiveWork {
                 return error(source,"目标离 Bot 超过 16 格。");
             if(WorkWalk.toInteraction(bot,pos).isEmpty())
                 return error(source,"未找到可用的接近动作：需要 Carpet 及同高度可站立的作业位置。");
+            IndependentAutonomy.playerOrder(bot);
+            state.pending.put(bot.getUuid(),server.getTicks()+240);
             if(!SocietyBotsMod.requestWorkDecision(bot.getUuid(),++state.revision,
                     "玩家指定一块矿石；矿点还不够近；已找到可站立的位置。",Map.of("approach","沿可用短路走到矿点附近"),
                     result->server.execute(()->{
+                state.pending.remove(bot.getUuid());
                 if (STATES.get(server)!=state || !authorized(trial)
                         || WorkAssignments.busy(server,bot.getUuid()) || ConstructionWork.busy(server,bot.getUuid()) || MilitaryWork.busy(server,bot.getUuid()) || busy(server,bot.getUuid())) return;
                 if (!result.filter("approach"::equals).isPresent()) {
@@ -128,7 +136,7 @@ final class LiveWork {
                 if(walk==null) { message(trial,"地形或位置已变化，不能前往。"); return; }
                 state.walking.put(bot.getUuid(),new Approach(trial,walk));
                 message(trial,"Bot 正沿短路线走向矿点。");
-            }))) return error(source,"模型未启用或请求已满。");
+            }))) { state.pending.remove(bot.getUuid()); return error(source,"模型未启用或请求已满。"); }
             message(trial,"等待模型确认是否前往指定矿石。");
             return 1;
         }
@@ -146,9 +154,12 @@ final class LiveWork {
         var pos=trial.ore().pos();
         String choice=selection.slot()>=0?"mine":"craft";
         var action=choice.equals("mine")?"用现有合适的镐挖该矿石":"在附近工作台用自己的材料合成镐";
-        return SocietyBotsMod.requestWorkDecision(bot.getUuid(),++state.revision,
+        IndependentAutonomy.playerOrder(bot);
+        state.pending.put(bot.getUuid(),server.getTicks()+240);
+        boolean accepted=SocietyBotsMod.requestWorkDecision(bot.getUuid(),++state.revision,
                 "玩家指定矿石："+trial.ore().block().getBlock().getTranslationKey()+"；目标进入作业距离。"
                 +" 上一步："+report(trial.host(),bot),Map.of(choice,action),result->server.execute(()->{
+            state.pending.remove(bot.getUuid());
             if (STATES.get(server)!=state || !isSoloHost(server,trial.host())
                     || !ResidentActors.canConfigure(trial.host().getCommandSource())) return;
             if (!result.filter(choice::equals).isPresent()) {
@@ -182,6 +193,8 @@ final class LiveWork {
                 message(trial,"Bot 开始挖掘，只处理你指定的一块。");
             }
         }));
+        if(!accepted) state.pending.remove(bot.getUuid());
+        return accepted;
     }
     private static boolean isSoloHost(MinecraftServer server,ServerPlayerEntity human) {
         return !server.isDedicated() && human!=null && !ResidentActors.fake(human)

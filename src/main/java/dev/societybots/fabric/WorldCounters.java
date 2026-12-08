@@ -58,6 +58,21 @@ public final class WorldCounters {
         if (eligible(bot) && FabricLoader.getInstance().isModLoaded("shopmod")) rememberShops(bot);
     }
 
+    /** Read-only brain hint; remembering a shop never grants trade or traversal authority. */
+    static boolean rememberedShopAvailable(ServerPlayerEntity bot) {
+        var memory = SHOPS.get(bot);
+        if (memory == null || !eligible(bot) || !FabricLoader.getInstance().isModLoaded("shopmod")) return false;
+        var world = bot.getServerWorld();
+        for (var site : memory.recalled(world.getRegistryKey().getValue().toString(), bot.getX(), bot.getY(), bot.getZ())) {
+            if (!WorkWalk.loaded(world, new BlockPos(site.x(), site.y(), site.z()))) continue;
+            if (world.getEntity(site.marker()) instanceof InteractionEntity marker && marker.isAlive()
+                    && marker.getCommandTags().contains(markerTag("shopmod"))
+                    && registered(bot.getServer(), marker, CounterVisit.Service.SHOP)) return true;
+            memory.forget(site.marker());
+        }
+        return false;
+    }
+
     /** Loaded terrain and the counter's height determine the approach; WorkWalk handles slopes/segments. */
     static Optional<WorkWalk> nearbyShopStand(ServerPlayerEntity bot, java.util.function.Predicate<BlockPos> gate) {
         if (!eligible(bot) || !FabricLoader.getInstance().isModLoaded("shopmod")) return Optional.empty();

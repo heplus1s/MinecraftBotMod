@@ -97,6 +97,19 @@ final class ProfessionActions {
       return var3 != null && !var3.resting;
    }
 
+   static boolean pendingOrder(MinecraftServer server, UUID bot) {
+      var state = STATES.get(server);
+      if (state == null) return false;
+      long now = server.getOverworld().getTime();
+      if (state.drafts.values().stream().anyMatch(d -> d.bot().getUuid().equals(bot) && d.expires() > now
+            && server.getPlayerManager().getPlayer(d.owner().getUuid()) == d.owner()
+            && member(d.owner(), bot) != null)) return true;
+      var actor = server.getPlayerManager().getPlayer(bot);
+      return actor != null && state.coordinates.values().stream().anyMatch(d -> d.bot().equals(actor.getName().getString())
+            && d.expires() > now && server.getPlayerManager().getPlayer(d.owner().getUuid()) == d.owner()
+            && member(d.owner(), bot) != null);
+   }
+
    private static boolean general(BotOccupation.Profession var0) {
       return switch (var0) {
          case ARMORER, BUTCHER, CARTOGRAPHER, CLERIC, FARMER, FISHERMAN, FLETCHER, LEATHERWORKER, LIBRARIAN, MASON, SHEPHERD, TOOLSMITH, WEAPONSMITH, TRANSPORTER, CLERK, HOUSEHOLD_STEWARD -> true;
@@ -617,6 +630,7 @@ final class ProfessionActions {
                                        var0.getUuid(),
                                        new ProfessionActions.AwaitingLocation(var0, var1, var17, var4, var5, var12.getOverworld().getTime() + 2400L)
                                     );
+                                    IndependentAutonomy.playerOrder(var13);
                                     return "不确定「" + var3 + "」在哪里。直接回复 x y z 坐标，我就开始，不用再确认。";
                                  }
                               }
@@ -660,6 +674,7 @@ final class ProfessionActions {
                                        return activate(var21, var24, false);
                                     } else {
                                        var21.drafts.put(var0.getUuid(), var24);
+                                       IndependentAutonomy.playerOrder(var13);
                                        return "草案 "
                                           + var22
                                           + "："
@@ -767,6 +782,7 @@ final class ProfessionActions {
                }
 
                ResidentBreaks.interrupt(var3.getServer(), var1.bot().getUuid());
+               IndependentAutonomy.playerOrder(var1.bot());
                if (var1.profession() == BotOccupation.Profession.FARMER) {
                   FarmProfession.retire(var1.bot());
                }

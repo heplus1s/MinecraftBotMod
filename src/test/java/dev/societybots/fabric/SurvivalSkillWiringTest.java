@@ -13,7 +13,8 @@ class SurvivalSkillWiringTest {
         try (var input=getClass().getResourceAsStream("/dev/societybots/"+type+".class")) {
             assertNotNull(input); new ClassReader(input).accept(cls,0);
         }
-        return cls.methods.stream().filter(m -> m.name.equals(method)).flatMap(m -> Arrays.stream(m.instructions.toArray()))
+        return cls.methods.stream().filter(m -> m.name.equals(method) || m.name.startsWith("lambda$"+method+"$"))
+                .flatMap(m -> Arrays.stream(m.instructions.toArray()))
                 .filter(i -> i instanceof MethodInsnNode).map(i -> (MethodInsnNode)i).toList();
     }
     private void requires(String type,String method,String... names) throws Exception {
@@ -35,6 +36,32 @@ class SurvivalSkillWiringTest {
         var explicit=calls("fabric/IndependentAutonomy","explicitOrder");
         for (String type:List.of("WorkAssignments","LiveWork","ConstructionWork","MilitaryWork","ProfessionActions"))
             assertTrue(explicit.stream().anyMatch(c -> c.owner.endsWith("/"+type) && c.name.equals("busy")),type);
+    }
+    @Test void survivalBrainUsesAsyncLocalTransportAndTheExistingSkillGate() throws Exception {
+        requires("fabric/IndependentAutonomy","think","ready","lastSkillResult","snapshot","begin",
+                "requestSurvivalDecision","whenComplete","execute","current","getPlayer","ordinaryStamp","eligible","preempted");
+        requires("fabric/IndependentAutonomy","applyDecision","requestSkill");
+        requires("fabric/SocietyBotsMod","requestSurvivalDecision","submit","call","content");
+        requires("fabric/SocietyBotsMod","call","sendAsync","timeout","orTimeout");
+        for (String method:List.of("think","requestSurvivalDecision")) {
+            String type=method.equals("think")?"fabric/IndependentAutonomy":"fabric/SocietyBotsMod";
+            assertFalse(calls(type,method).stream().anyMatch(c -> List.of("join","get","send","sleep").contains(c.name)));
+        }
+    }
+    @Test void acceptedExplicitEntryPointsInvalidateSurvivalBeforeExecution() throws Exception {
+        for (String type:List.of("WorkAssignments", "ConstructionWork", "MilitaryWork", "ProfessionActions",
+                "BlueprintProjects", "QuickWarOrders", "ChatOrderIntake", "LiveWork")) {
+            // Lambdas may move as the work adapters evolve; inspect every overload/lambda in this class.
+            var cls=new ClassNode();
+            try(var input=getClass().getResourceAsStream("/dev/societybots/fabric/"+type+".class")) {
+                assertNotNull(input); new ClassReader(input).accept(cls,0);
+            }
+            assertTrue(cls.methods.stream().flatMap(m -> Arrays.stream(m.instructions.toArray()))
+                    .filter(i -> i instanceof MethodInsnNode).map(i -> (MethodInsnNode)i)
+                    .anyMatch(c -> c.owner.endsWith("/IndependentAutonomy") && c.name.equals("playerOrder")),type);
+        }
+        requires("fabric/IndependentAutonomy","playerOrder","interrupt","cancelSurvivalDecision","finishSkill");
+        requires("fabric/IndependentAutonomy","explicitOrder","pendingOrder","hasOrder","pendingChatOrder");
     }
     @Test void treeAndStairActionsRetainLiveSafetyAndVanillaConsumption() throws Exception {
         requires("fabric/IndependentAutonomy","prepareTree","loaded","ownedOrUntouched","toInteraction");

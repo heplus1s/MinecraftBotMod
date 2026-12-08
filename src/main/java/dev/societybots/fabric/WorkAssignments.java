@@ -125,6 +125,7 @@ final class WorkAssignments {
         }
         var live=LIVE.computeIfAbsent(server,key->new LinkedHashMap<>());
         pending.forEach(worker->{
+            IndependentAutonomy.playerOrder(worker.bot);
             ResidentBreaks.interrupt(server,worker.bot.getUuid());
             live.put(worker.bot.getUuid(),worker);
             if(draft.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS)

@@ -228,6 +228,7 @@ public final class QuickWarOrders {
                   }
 
                   var5.put(var26.actor, var26);
+                  if (var26.entity instanceof ServerPlayerEntity bot) IndependentAutonomy.playerOrder(bot);
                   if (var1.action() == QuickWarOrder.Action.WITHDRAW && valid(var2, var26)) {
                      WarSkirmishes.leaveForQuickOrder(var2, var26.actor);
                   }
