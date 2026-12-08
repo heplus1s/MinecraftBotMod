@@ -748,6 +748,23 @@ public final class LiveNobility {
       return var0.action() == DiplomacyLedger.Action.TRUCE ? "停战申请" : "外交提案";
    }
 
+   /** Submit through the existing qualification/consent path; never grant a title directly. */
+   static boolean advanceCareer(ServerPlayerEntity bot) {
+      if (!LightBuyerAccess.liveIndependent(bot) || !AdvancedPriorities.autonomous(bot)) return false;
+      try {
+         var server=bot.getServer(); var ledger=book(server); var facts=facts(server,ledger); var id=bot.getUuid(); var time=now(server);
+         var rank=ledger.rank(id);
+         if (rank==NobilityLedger.Rank.KING || !qualification(server,ledger,facts,id,time,false).qualifies()
+               || ledger.pending(time).stream().anyMatch(offer -> offer.from().equals(id))) return false;
+         int action=rank==NobilityLedger.Rank.FREE ? REQUEST_LORD : REQUEST_KING;
+         if (action==REQUEST_KING && lords(server,ledger,facts,id,time)<settings.vassals) return false;
+         UUID target=action==REQUEST_LORD ? ledger.crowns().stream().map(NobilityLedger.Crown::king)
+            .filter(king -> first(server,facts,king)).findFirst().orElse(id) : id;
+         apply(server,ledger,facts,id,false,action,target);
+         return ledger.rank(id)!=rank || ledger.pending(time).stream().anyMatch(offer -> offer.from().equals(id));
+      } catch (RuntimeException | IOException unavailable) { return false; }
+   }
+
    private static void tick(MinecraftServer var0) {
       try {
          if (!ready(var0)) {

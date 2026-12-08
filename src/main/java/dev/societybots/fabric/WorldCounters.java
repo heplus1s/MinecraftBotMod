@@ -1,6 +1,7 @@
 package dev.societybots.fabric;
 
 import dev.societybots.core.CounterVisit;
+import dev.societybots.core.ShopCounterMemory;
 import dev.societybots.core.ArcadeVenue;
 import java.util.UUID;
 import java.util.Comparator;
@@ -22,6 +23,7 @@ import net.minecraft.world.RaycastContext;
 public final class WorldCounters {
     private WorldCounters() {}
     private static final double REACH=4;
+    private static final java.util.Map<ServerPlayerEntity, ShopCounterMemory> SHOPS = new java.util.WeakHashMap<>();
     static boolean nearby(ServerPlayerEntity actor,CounterVisit.Service service) {
         if(!eligible(actor)) return false;
         var tag=tag(service);
@@ -35,20 +37,50 @@ public final class WorldCounters {
         return nearby.stream().sorted(Comparator.comparingDouble(actor::squaredDistanceTo))
                 .anyMatch(e->observe(actor,e.getUuid(),probe)!=null);
     }
-    /** Finds a legal same-height public approach to a registered shop without loading anything. */
+    /** Observe only loaded, registered counters within 48 blocks; remember them while this actor lives. */
+    private static ShopCounterMemory rememberShops(ServerPlayerEntity bot) {
+        var memory = SHOPS.computeIfAbsent(bot, unused -> new ShopCounterMemory());
+        var world = bot.getServerWorld();
+        var dimension = world.getRegistryKey().getValue().toString();
+        var shops = world.getEntitiesByClass(InteractionEntity.class, bot.getBoundingBox().expand(ShopCounterMemory.RANGE),
+                marker -> marker.isAlive() && marker.getCommandTags().contains(markerTag("shopmod")));
+        for (var marker : shops.stream().sorted(Comparator.comparingDouble(bot::squaredDistanceTo)).limit(16).toList()) {
+            if (!WorkWalk.loaded(world, marker.getBlockPos())
+                    || !ShopCounterMemory.withinRange(marker.getX()-bot.getX(), marker.getY()-bot.getY(), marker.getZ()-bot.getZ())
+                    || !registered(bot.getServer(), marker, CounterVisit.Service.SHOP)) continue;
+            memory.observe(new ShopCounterMemory.Site(marker.getUuid(), dimension, marker.getBlockX(), marker.getBlockY(), marker.getBlockZ()),
+                    bot.getX(), bot.getY(), bot.getZ());
+        }
+        return memory;
+    }
+
+    static void observeShops(ServerPlayerEntity bot) {
+        if (eligible(bot) && FabricLoader.getInstance().isModLoaded("shopmod")) rememberShops(bot);
+    }
+
+    /** Loaded terrain and the counter's height determine the approach; WorkWalk handles slopes/segments. */
     static Optional<WorkWalk> nearbyShopStand(ServerPlayerEntity bot, java.util.function.Predicate<BlockPos> gate) {
         if (!eligible(bot) || !FabricLoader.getInstance().isModLoaded("shopmod")) return Optional.empty();
         var world = bot.getServerWorld();
-        var shops = world.getEntitiesByClass(InteractionEntity.class, bot.getBoundingBox().expand(14, 3, 14),
-                marker -> marker.isAlive() && marker.getCommandTags().contains(markerTag("shopmod")));
-        if (shops.size() > 32) return Optional.empty();
-        for (var marker : shops.stream().sorted(Comparator.comparingDouble(bot::squaredDistanceTo)).limit(4).toList()) {
-            if (!WorkWalk.loaded(world, marker.getBlockPos()) || !registered(bot.getServer(), marker, CounterVisit.Service.SHOP)) continue;
-            for (var direction : net.minecraft.util.math.Direction.Type.HORIZONTAL) {
-                BlockPos stand = new BlockPos(marker.getBlockX() + direction.getOffsetX() * 2, bot.getBlockY(),
-                        marker.getBlockZ() + direction.getOffsetZ() * 2);
-                if (!gate.test(stand) || stand.getSquaredDistance(marker.getBlockPos()) > REACH * REACH) continue;
-                var route = WorkWalk.toPoint(bot, stand);
+        var memory = rememberShops(bot);
+        for (var site : memory.recalled(world.getRegistryKey().getValue().toString(), bot.getX(), bot.getY(), bot.getZ())) {
+            if (!WorkWalk.loaded(world, new BlockPos(site.x(), site.y(), site.z()))) continue;
+            if (!(world.getEntity(site.marker()) instanceof InteractionEntity marker) || !marker.isAlive()
+                    || !marker.getCommandTags().contains(markerTag("shopmod"))
+                    || !registered(bot.getServer(), marker, CounterVisit.Service.SHOP)) {
+                memory.forget(site.marker());
+                continue;
+            }
+            for (var candidate : ShopCounterMemory.approaches(marker.getBlockX(), marker.getBlockY(), marker.getBlockZ())) {
+                var stand = new BlockPos(candidate.x(), candidate.y(), candidate.z());
+                if (!WorkWalk.loaded(world, stand) || !gate.test(stand) || !WalkTerrain.standable(world, stand)) continue;
+                var eye = new net.minecraft.util.math.Vec3d(stand.getX()+.5,
+                        WalkTerrain.floorY(world, stand)+bot.getStandingEyeHeight(), stand.getZ()+.5);
+                var target = marker.getBoundingBox().getCenter();
+                if (eye.squaredDistanceTo(target)>REACH*REACH || !WorkWalk.loadedBetween(world, stand, marker.getBlockPos())
+                        || world.raycast(new RaycastContext(eye,target,RaycastContext.ShapeType.COLLIDER,
+                            RaycastContext.FluidHandling.NONE,bot)).getType()!=HitResult.Type.MISS) continue;
+                var route = WorkWalk.toExactPoint(bot, stand);
                 if (route.isPresent()) return Optional.of(route.orElseThrow().restrict(gate));
             }
         }

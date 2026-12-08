@@ -96,6 +96,7 @@ final class CraftProfessions {
                 var block = item == Items.FURNACE ? Blocks.FURNACE : Blocks.CRAFTING_TABLE;
                 if (!bot.getServerWorld().setBlockState(target, block.getDefaultState())) return null;
                 stack.decrement(1);
+                VillageSettlements.rememberConstruction(bot.getServerWorld(),bot.getUuid(),target,bot.getServerWorld().getBlockState(target));
                 bot.getInventory().markDirty();
                 return target.toImmutable();
             }

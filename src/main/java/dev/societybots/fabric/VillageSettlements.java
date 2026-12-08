@@ -581,6 +581,12 @@ public final class VillageSettlements extends PersistentState {
       return var4 != null && terrainSurvey(var0, get(var0), var4, null, var2, var3);
    }
 
+   /** Permit only witnessed self-built starter stations during a wilderness excavation survey. */
+   static boolean noForeignConstructionInBand(ServerWorld world, UUID owner, BlockPos pos) {
+      var chunk=world.getChunkManager().getWorldChunk(pos.getX()>>4,pos.getZ()>>4);
+      return chunk!=null && terrainSurvey(world,get(world),chunk,owner,pos.getX()>>4,pos.getZ()>>4);
+   }
+
    static boolean isNativeUnopenedLoot(BlockEntity var0) {
       if (var0 instanceof LootableContainerBlockEntity var1) {
          NbtCompound var2 = var1.createNbt();
@@ -1807,6 +1813,14 @@ public final class VillageSettlements extends PersistentState {
 
    static boolean autonomousWalking(ServerWorld world, UUID owner) {
       return WALKS.getOrDefault(world, Map.of()).containsKey(owner);
+   }
+
+   /** Skill entry: reuse the existing paid land acquisition and inventory-backed home builder. */
+   static boolean advanceCareerHome(ServerPlayerEntity bot) {
+      return settings != null && LightBuyerAccess.liveIndependent(bot)
+         && AdvancedPriorities.level(bot) == dev.societybots.core.AdvancedArbitration.Level.FREE_AUTONOMY
+         && !BlueprintProjects.explicitBusy(bot.getServer(),bot.getUuid())
+         && buildFormalHome(bot.getServerWorld(),bot,true);
    }
 
    private static boolean buildFormalHome(ServerWorld var0, ServerPlayerEntity var1, boolean var2) {

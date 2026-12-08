@@ -703,6 +703,18 @@ public final class LightUnitEconomy {
          && LightUnitLedger.payOperation(var3, var5.nextPeriod(), var5.retry()).equals(var4);
    }
 
+   /** Formal survival skill uses the same bank settlement and ledger path as periodic buying. */
+   public static boolean purchaseForCareer(ServerPlayerEntity bot) {
+      if (!IndependentAutonomy.mayRecruit(bot)) return false;
+      var candidates=bot.getServerWorld().getEntitiesByClass(LightUnitEntity.class,bot.getBoundingBox().expand(6), unit -> {
+         var row=unit(bot.getServer(),unit.unitId());
+         return row!=null && row.owner()==null && row.sale()==null
+            && row.campaign().status()==LightUnitRecord.Status.FREE_CIVILIAN;
+      });
+      candidates.sort(Comparator.comparingDouble(bot::squaredDistanceTo));
+      return !candidates.isEmpty() && beginBotPurchase(bot,candidates.get(0));
+   }
+
    private static void autonomousPurchase(MinecraftServer var0) {
       for (ServerPlayerEntity var1 : var0.getPlayerManager().getPlayerList()) {
          if (LightBuyerAccess.liveIndependent(var1)) {
