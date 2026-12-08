@@ -137,11 +137,6 @@ final class WorkerClient {
                this.button(var7 + "…", () -> this.confirm(var7), var2, var4 + 96, var1, true);
             }
          } else {
-            if (this.view.op()) {
-               this.actionButton("生成 1 名", 0, var2, var4, var3, true);
-               this.actionButton("批量生成 10 名", 1, var2 + var3 + 6, var4, var3, true);
-            }
-
             this.actionButton(this.view.source() ? "重设开工点" : "设开工点", 2, var2, var4 + 24, var3, this.view.owned());
             this.actionButton(this.view.target() ? "重设交存点" : "设交存点", 3, var2 + var3 + 6, var4 + 24, var3, this.view.owned());
             this.actionButton("设粮桶", 4, var2, var4 + 48, var3, this.view.owned());

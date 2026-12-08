@@ -512,6 +512,12 @@ public final class LightUnitLedger {
          return this.owner != null && !this.pending && !this.due(var1) && this.retry == 0 && this.sale == null && this.campaign.departingTo() == null;
       }
 
+      public boolean marketAvailable(long tick) {
+         return this.sale == null && this.campaign.departingTo() == null
+            && (this.owner == null && this.campaign.status() == LightUnitRecord.Status.FREE_CIVILIAN
+                || this.listed && this.mayTransfer(tick));
+      }
+
       public LightUnitLedger.Unit payroll(long var1, boolean var3, int var4, long var5) {
          return new LightUnitLedger.Unit(
             this.id, this.owner, this.contract, this.kind, var1, var3, var4, var5, this.listed, this.sale, this.campaign, this.funding
@@ -541,7 +547,7 @@ public final class LightUnitLedger {
          );
       }
 
-      public LightUnitLedger.Unit deliver(long var1) {
+      private LightUnitLedger.Unit deliver(long var1) {
          if (this.sale == null) {
             throw new IllegalStateException("no sale");
          } else {
@@ -562,7 +568,13 @@ public final class LightUnitLedger {
          }
       }
 
+      /** A staged sale is still neutral/owned by the seller until the bank confirms payment. */
+      public LightUnitLedger.Unit paidDelivery(String receipt, long nextPeriod) {
+         return "PAID".equals(receipt) && this.sale != null ? this.deliver(nextPeriod) : null;
+      }
+
       public LightUnitLedger.Unit status(LightUnitRecord var1, UUID var2) {
+         if (var2 != null && !var2.equals(this.owner)) throw new IllegalArgumentException("ownership requires paid delivery");
          return new LightUnitLedger.Unit(
             this.id,
             var2,

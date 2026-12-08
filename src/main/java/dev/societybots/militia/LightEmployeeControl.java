@@ -17,7 +17,7 @@ public final class LightEmployeeControl {
                 if (!owner.getUuid().equals(unit.owner()) || unit.kind() != LightUnitLedger.Kind.WORKER
                         || unit.funding() == LightUnitLedger.Funding.PERSONAL_BOT) continue;
                 var entity = owner.getServerWorld().getEntity(unit.id());
-                rows.add(new Row(unit.id(), entity == null ? "领地工人" : entity.getName().getString(),
+                rows.add(new Row(unit.id(), LightUnitNames.display(owner.getServer(),unit),
                         entity instanceof LightUnitEntity light ? light.statusLine() : "未加载或不在本维度"));
                 if (rows.size() == EmployeeBatch.MAX) break;
             }
@@ -55,7 +55,7 @@ public final class LightEmployeeControl {
         try {
             return LightUnitEconomy.book(owner.getServer()).entries().stream()
                 .filter(unit -> direct(unit,owner.getUuid())).limit(EmployeeBatch.MAX)
-                .map(unit -> new Row(unit.id(),unit.kind()==LightUnitLedger.Kind.WORKER?"领地工人":"领地卫兵",unit.kind().name())).toList();
+                .map(unit -> new Row(unit.id(),LightUnitNames.display(owner.getServer(),unit),unit.kind().name())).toList();
         } catch (IOException unavailable) { return List.of(); }
     }
     public static boolean apply(ServerPlayerEntity owner, UUID id, EmployeeBatch.Command command, BlockPos source, BlockPos target) {

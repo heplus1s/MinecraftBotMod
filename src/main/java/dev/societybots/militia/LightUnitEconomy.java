@@ -34,7 +34,7 @@ public final class LightUnitEconomy {
    private static final String CANCEL = "撤下这名工人的出售价签。";
    private static final String DISMISS = "遣散工人。先撤旧代付；欠薪仍记在原雇主名下。";
    private static final String RECRUIT = "用 10 央行券招安，并授权家庭账户每 30 游戏日付 1 央行券，最多 120 期。";
-   private static final String CAPTURE = "收编这名俘虏，不收买价；授权家庭账户每 30 游戏日付 1 央行券，最多 120 期。";
+   private static final String CAPTURE = "支付 10 央行券收编这名俘虏，并授权家庭账户每 30 游戏日付 1 央行券，最多 120 期。";
    private static final Map<MinecraftServer, LightUnitLedger> BOOKS = new WeakHashMap<>();
    private static final Map<MinecraftServer, Integer> CURSOR = new WeakHashMap<>();
    private static final int BOT_ARREARS_LIMIT = 3;
@@ -78,8 +78,9 @@ public final class LightUnitEconomy {
    static boolean registerCivilian(MinecraftServer var0, UUID var1) {
       try {
          LightUnitLedger var2 = book(var0);
-         return LightUnitPopulation.permits(var2, true)
-            && var2.add(
+         if (!LightUnitPopulation.permits(var2, true)) return false;
+         LightUnitNames.create(var0, var1);
+         return var2.add(
                new LightUnitLedger.Unit(
                   var1,
                   null,
@@ -175,16 +176,6 @@ public final class LightUnitEconomy {
       }
    }
 
-   static boolean register(MinecraftServer var0, UUID var1, UUID var2, LightUnitLedger.Kind var3) {
-      try {
-         LightUnitLedger var4 = book(var0);
-         return LightUnitPopulation.permits(var4, false)
-            && var4.add(new LightUnitLedger.Unit(var1, var2, UUID.randomUUID(), var3, 0L, false, 0, 0L, false, null));
-      } catch (IllegalArgumentException | IOException var5) {
-         return false;
-      }
-   }
-
    static boolean unregisterNew(MinecraftServer var0, UUID var1) {
       try {
          LightUnitLedger var2 = book(var0);
@@ -197,7 +188,7 @@ public final class LightUnitEconomy {
 
    static boolean listed(LightUnitEntity var0) {
       LightUnitLedger.Unit var1 = unit(var0.getServer(), var0.unitId());
-      return var1 != null && var1.listed() && var1.sale() == null && var1.campaign().departingTo() == null;
+      return var1 != null && var1.marketAvailable(var0.getServer().getOverworld().getTime());
    }
 
    private static boolean human(ServerPlayerEntity var0) {
@@ -231,7 +222,7 @@ public final class LightUnitEconomy {
             return switch (var2) {
                case 8 -> var5 && var4.nextPeriod() == 0L && !var4.listed() ? "授权家庭账户：每 30 游戏日支付该工人 1 央行券；最多 120 期。" : null;
                case 9 -> var5 && !var4.listed() && var4.mayTransfer(var6) && !var1.busyCargo() ? "以 10 央行券挂牌。工人挂牌即停工；已有欠薪必须先结清。" : null;
-               case 10 -> !var5 && var4.listed() && var4.mayTransfer(var6) && !var1.busyCargo() && LightUnitEconomy.SaleApi.POST != null
+               case 10 -> !var5 && var4.marketAvailable(var6) && !var1.busyCargo() && LightUnitEconomy.SaleApi.POST != null
                   ? "支付 10 央行券购买，并授权家庭账户每 30 游戏日支付该工人 1 央行券，最多 120 期。"
                   : null;
                case 11 -> var5 && var4.listed() ? "撤下这名工人的出售价签。" : null;
@@ -246,7 +237,7 @@ public final class LightUnitEconomy {
                      && var4.campaign().status() == LightUnitRecord.Status.CAPTURED
                      && var0.getUuid().equals(var4.campaign().captor())
                      && var6 < var4.campaign().captureUntil()
-                  ? "收编这名俘虏，不收买价；授权家庭账户每 30 游戏日付 1 央行券，最多 120 期。"
+                  ? "支付 10 央行券收编这名俘虏，并授权家庭账户每 30 游戏日付 1 央行券，最多 120 期。"
                   : null;
                default -> null;
             };
@@ -478,7 +469,7 @@ public final class LightUnitEconomy {
             } else if (!var8.captured()) {
                return 3;
             } else {
-               return var4.equals(var7.campaign().captor()) && var9 < var7.campaign().captureUntil() ? 4 : 2;
+               return var4.equals(var7.campaign().captor()) && var9 < var7.campaign().captureUntil() ? 3 : 2;
             }
          } else {
             return 0;
@@ -759,8 +750,8 @@ public final class LightUnitEconomy {
             var6 = LightUnitEconomy.SaleApi.call(var5, var0, var2);
          }
 
-         if ("PAID".equals(var6)) {
-            LightUnitLedger.Unit var7 = var2.deliver(var0.getOverworld().getTime() + 720000L);
+         LightUnitLedger.Unit var7 = var2.paidDelivery(var6, var0.getOverworld().getTime() + 720000L);
+         if (var7 != null) {
             if (!var1.replace(var2, var7)) {
                return false;
             } else {

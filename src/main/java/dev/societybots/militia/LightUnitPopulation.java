@@ -5,46 +5,25 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.List;
-import java.util.Map;
 import java.util.Properties;
-import java.util.WeakHashMap;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.block.entity.BellBlockEntity;
-import net.minecraft.block.entity.BlockEntity;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.command.CommandManager;
-import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Box;
-import net.minecraft.world.World;
-import net.minecraft.world.chunk.WorldChunk;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 final class LightUnitPopulation {
-   private static final int INTERVAL = 600;
-   private static final int LOCAL_RADIUS = 24;
    private static final Logger LOG = LoggerFactory.getLogger("SocietyBotsLightPopulation");
    private static LightUnitPopulation.Limits limits = new LightUnitPopulation.Limits(24, 128, 4);
-   private static final Map<MinecraftServer, Integer> CURSOR = new WeakHashMap<>();
 
    private LightUnitPopulation() {
    }
 
    static void install() {
       ServerLifecycleEvents.SERVER_STARTING.register(var0 -> loadLimits());
-      ServerLifecycleEvents.SERVER_STOPPING.register(CURSOR::remove);
-      ServerTickEvents.END_SERVER_TICK.register(var0 -> {
-         if (var0.getTicks() % 600 == 207) {
-            tick(var0);
-         }
-      });
+      // Creation is exclusively through the two OP-checked LightAdminSpawn entrances.
       CommandRegistrationCallback.EVENT.register((dispatcher, access, environment) -> dispatcher.register(LightAdminSpawn.command()));
    }
 
@@ -66,7 +45,7 @@ final class LightUnitPopulation {
          );
       } catch (RuntimeException | IOException var13) {
          limits = new LightUnitPopulation.Limits(0, 128, 4);
-         LOG.warn("自然工人刷新已停用，无法读取人口上限", (Throwable)var13);
+         LOG.warn("轻量单位生成已停用，无法读取人口上限", (Throwable)var13);
       }
    }
 
@@ -78,91 +57,6 @@ final class LightUnitPopulation {
       var var2 = var0.entries();
       return var2.size() < limits.total
          && (!var1 || var2.stream().filter(var0x -> var0x.campaign().status() == LightUnitRecord.Status.FREE_CIVILIAN).count() < limits.free);
-   }
-
-   private static void tick(MinecraftServer var0) {
-      if (limits.local != 0 && limits.free != 0 && limits.total != 0) {
-         try {
-            if (!permits(LightUnitEconomy.book(var0), true)) {
-               return;
-            }
-         } catch (IOException var13) {
-            return;
-         }
-
-         List var1 = var0.getPlayerManager().getPlayerList();
-         if (!var1.isEmpty()) {
-            int var2 = Math.floorMod(CURSOR.getOrDefault(var0, 0), var1.size());
-            CURSOR.put(var0, var2 + Math.min(var1.size(), 4));
-
-            for (int var3 = 0; var3 < Math.min(var1.size(), 4); var3++) {
-               ServerPlayerEntity var4 = (ServerPlayerEntity)var1.get((var2 + var3) % var1.size());
-               if (var4.isAlive() && !var4.isSpectator() && real(var4)) {
-                  ServerWorld var5 = var4.getServerWorld();
-                  if (var5.getRegistryKey().equals(World.OVERWORLD)) {
-                     BlockPos var6 = var4.getBlockPos();
-
-                     for (int var7 = (var6.getX() >> 4) - 2; var7 <= (var6.getX() >> 4) + 2; var7++) {
-                        for (int var8 = (var6.getZ() >> 4) - 2; var8 <= (var6.getZ() >> 4) + 2; var8++) {
-                           WorldChunk var9 = var5.getChunkManager().getWorldChunk(var7, var8);
-                           if (var9 != null) {
-                              for (BlockEntity var10 : var9.getBlockEntities().values()) {
-                                 if (var10 instanceof BellBlockEntity) {
-                                    BlockPos var12 = var10.getPos();
-                                    if (var12.isWithinDistance(var6, 40.0) && spawnNear(var5, var12, var6, 5, true)) {
-                                       return;
-                                    }
-                                 }
-                              }
-                           }
-                        }
-                     }
-                  }
-               }
-            }
-         }
-      }
-   }
-
-   private static boolean real(ServerPlayerEntity var0) {
-      return !var0.getClass().getName().equals("carpet.patches.EntityPlayerMPFake");
-   }
-
-   private static boolean spawnNear(ServerWorld var0, BlockPos var1, BlockPos var2, int var3, boolean var4) {
-      if (var4 && var0.getEntitiesByClass(LightUnitEntity.class, new Box(var1).expand(24.0, 16.0, 24.0), LivingEntity::isAlive).size() >= limits.local) {
-         return false;
-      } else {
-         for (int var5 = 1; var5 <= var3; var5++) {
-            for (int var6 = -var5; var6 <= var5; var6++) {
-               for (int var7 = -var5; var7 <= var5; var7++) {
-                  if (Math.max(Math.abs(var6), Math.abs(var7)) == var5) {
-                     int[] var11;
-                     for (int var8 : var11 = new int[]{0, 1, -1, 2, -2}) {
-                        BlockPos var12 = var1.add(var6, var8, var7);
-                        if (var12.isWithinDistance(var2, 45.0) && safeGround(var0, var12)) {
-                           LightUnitEntity var13 = new LightUnitEntity(var0);
-                           var13.refreshPositionAndAngles(var12.getX() + 0.5, var12.getY(), var12.getZ() + 0.5, 0.0F, 0.0F);
-                           if (var0.isSpaceEmpty(var13) && var0.getOtherEntities(var13, var13.getBoundingBox()).isEmpty()) {
-                              if (!var13.becomeCivilian()) {
-                                 return false;
-                              }
-
-                              if (var0.spawnEntity(var13)) {
-                                 return true;
-                              }
-
-                              var13.cancelNew();
-                              return false;
-                           }
-                        }
-                     }
-                  }
-               }
-            }
-         }
-
-         return false;
-      }
    }
 
    static boolean safeGround(ServerWorld var0, BlockPos var1) {

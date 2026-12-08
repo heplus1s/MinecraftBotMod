@@ -1055,13 +1055,10 @@ public final class StaffClient implements ClientModInitializer {
       private List<EmployeeRow> employees = List.of();
       private UUID employeeToken;
       private String workSite = "", workDestination = "", workVariant = "";
-      private static final List<String> LIGHT_KINDS = List.of("自由民", "工人", "卫兵");
       private StaffClient.StaffScreen parent;
       private ManagerTab tab;
       private int listPage;
-      private int lightKind;
       private int lightCount = 1;
-      private String owner = "";
       private String notice = "";
       private long submittedAt;
 
@@ -1235,28 +1232,11 @@ public final class StaffClient implements ClientModInitializer {
       }
 
       private void initLight(UiMetrics.Frame f, int x, int w) {
-         int column = w / LIGHT_KINDS.size();
-         for (int i = 0; i < LIGHT_KINDS.size(); i++) {
-            final int kind = i;
-            this.addAction(LIGHT_KINDS.get(i), i == 0 ? "生成无归属的自由民。" : "生成有归属的轻量单位。",
-                  x + i * column, 73, column - 4, i != this.lightKind && !this.waiting(), () -> {
-                     this.lightKind = kind;
-                     if (kind == 0) this.owner = "";
-                     this.clearAndInit();
-                  });
-         }
+         this.addAction("中立自由民", "生成后无归属；玩家与独立 Bot 均须付费买断。", x, 73, w, false, () -> {});
          this.addAction("−", "减少数量。", x, 101, 25, this.lightCount > 1 && !this.waiting(), () -> this.changeCount(-1));
          this.addAction("数量：" + this.lightCount + " / 8", "每次最多生成八名。", x + 29, 101, 91, false, () -> {});
          this.addAction("+", "增加数量。", x + 124, 101, 25, this.lightCount < 8 && !this.waiting(), () -> this.changeCount(1));
-         TextFieldWidget ownerField = new TextFieldWidget(this.textRenderer, x, 130, w, 19, Text.literal("归属玩家"));
-         ownerField.setMaxLength(16);
-         ownerField.setTextPredicate(value -> value.matches("[A-Za-z0-9_]{0,16}"));
-         ownerField.setText(this.owner);
-         ownerField.setPlaceholder(Text.literal(this.lightKind == 0 ? "自由民不指定归属" : "归属玩家名（留空为自己）"));
-         ownerField.setEditable(this.lightKind != 0 && !this.waiting());
-         ownerField.setChangedListener(value -> this.owner = value);
-         this.addDrawableChild(ownerField);
-         this.addAction("在当前位置生成轻量 Bot · " + this.lightCount + " 名" + LIGHT_KINDS.get(this.lightKind),
+         this.addAction("在当前位置生成中立自由民 · " + this.lightCount + " 名",
                "服务端会重新检查管理员权限和这个维度的安全落点。", x, 159, w,
                !this.waiting() && this.lightSupported(), this::submitLight);
       }
@@ -1288,9 +1268,9 @@ public final class StaffClient implements ClientModInitializer {
          if (this.waiting() || !this.lightSupported()) return;
          PacketByteBuf buf = PacketByteBufs.create();
          buf.writeUuid(this.parent.view.session());
-         buf.writeByte(this.lightKind);
+         buf.writeByte(0);
          buf.writeByte(this.lightCount);
-         buf.writeString(this.lightKind == 0 ? "" : this.owner, 16);
+         buf.writeString("", 16);
          this.sendManage(SPAWN_LIGHT, buf);
       }
 

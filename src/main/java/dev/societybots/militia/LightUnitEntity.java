@@ -57,6 +57,7 @@ public final class LightUnitEntity extends VillagerEntity {
    private static final String DATA = "societybots:light_unit_v1";
    private static final String LEGACY_ID = "societybots:light_worker";
    private int appearance;
+   private String personalName;
    private UUID boundContract;
    private UUID blueprintCargo;
    // Old saved assignments default to epoch 0. The owning area is checked even if the unit was unloaded at transfer.
@@ -207,31 +208,6 @@ public final class LightUnitEntity extends VillagerEntity {
       return LightUnitLedger.canPromoteToFormal();
    }
 
-   boolean assignOwner(UUID var1, BlockPos var2) {
-      return this.assignOwnedRole(var1, var2, LightUnitLedger.Kind.WORKER);
-   }
-
-   boolean assignOwnedRole(UUID var1, BlockPos var2, LightUnitLedger.Kind var3) {
-      if (this.boundContract == null && var1 != null && this.getServer() != null && LightUnitEconomy.register(this.getServer(), this.unitId(), var1, var3)) {
-         LightUnitLedger.Unit var4 = LightUnitEconomy.unit(this.getServer(), this.unitId());
-         if (var4 == null) {
-            return false;
-         } else {
-            this.camp = var2.toImmutable();
-            this.boundContract = var4.contract();
-            if (var3 == LightUnitLedger.Kind.WORKER) {
-               this.supplies.setStack(0, new ItemStack(Items.WOODEN_HOE));
-            }
-
-            this.setPersistent();
-            this.setCustomName(Text.literal(var3 == LightUnitLedger.Kind.SOLDIER ? "领地卫兵" : "领地工人"));
-            return true;
-         }
-      } else {
-         return false;
-      }
-   }
-
    boolean becomeCivilian() {
       if (this.boundContract == null && this.getServer() != null && LightUnitEconomy.registerCivilian(this.getServer(), this.unitId())) {
          LightUnitLedger.Unit var1 = LightUnitEconomy.unit(this.getServer(), this.unitId());
@@ -240,7 +216,7 @@ public final class LightUnitEntity extends VillagerEntity {
          } else {
             this.refreshContract(var1);
             this.setPersistent();
-            this.setCustomName(Text.literal("自由工人"));
+            this.updateDisplayName(var1);
             return true;
          }
       } else {
@@ -252,7 +228,25 @@ public final class LightUnitEntity extends VillagerEntity {
       return this.getServer() != null && LightUnitEconomy.unregisterNew(this.getServer(), this.unitId());
    }
 
+   public String personalName() {
+      if (this.personalName == null) this.personalName = LightUnitNames.name(this.getServer(), this.unitId());
+      return this.personalName;
+   }
+
+   public String displayName() {
+      var unit = LightUnitEconomy.unit(this.getServer(), this.unitId());
+      return LightNames.display(this.personalName(), unit == null ? this.campaign : unit.campaign().status(),
+            unit == null ? LightUnitLedger.Kind.WORKER : unit.kind());
+   }
+
+   private void updateDisplayName(LightUnitLedger.Unit unit) {
+      String display = LightNames.display(this.personalName(), unit.campaign().status(), unit.kind());
+      if (!this.hasCustomName() || !display.equals(this.getCustomName().getString())) this.setCustomName(Text.literal(display));
+      this.setCustomNameVisible(true);
+   }
+
    void refreshContract(LightUnitLedger.Unit var1) {
+      this.updateDisplayName(var1);
       LightUnitRecord.Status var2 = var1.campaign().status();
       if (!var1.contract().equals(this.boundContract) || var2 != this.campaign) {
          LightUnitRecord.Status var3 = this.campaign;
@@ -399,7 +393,7 @@ public final class LightUnitEntity extends VillagerEntity {
             if (var5 == null) {
                return ActionResult.CONSUME;
             } else if (!var4 && var5 != null && var5.funding() == LightUnitLedger.Funding.PERSONAL_BOT && var5.owner() != null) {
-               player.sendMessage(Text.literal("小的只听 " + LightBuyerAccess.registeredName(this.getServer(), var5.owner()) + " 大人调遣。"), false);
+               player.sendMessage(Text.literal(this.displayName() + "：小的只听 " + LightBuyerAccess.registeredName(this.getServer(), var5.owner()) + " 大人调遣。"), false);
                return ActionResult.CONSUME;
             } else {
                boolean var6 = LightUnitEconomy.listed(this) || LightUnitEconomy.recruitable(var3, this);
@@ -410,7 +404,7 @@ public final class LightUnitEntity extends VillagerEntity {
                   ItemStack var7 = player.getStackInHand(hand);
                   if (var4 && var7.isFood()) {
                      int var14 = this.addFood(var7);
-                     player.sendMessage(Text.literal(var14 > 0 ? "多谢东家，带上 " + var14 + " 份干粮。" : "粮袋装满了，东家。"), false);
+                     player.sendMessage(Text.literal(this.displayName() + "：" + (var14 > 0 ? "多谢东家，带上 " + var14 + " 份干粮。" : "粮袋装满了，东家。")), false);
                      return ActionResult.CONSUME;
                   } else if (var4
                      && var5.kind() == LightUnitLedger.Kind.SOLDIER
@@ -428,7 +422,7 @@ public final class LightUnitEntity extends VillagerEntity {
                         this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
                      }
 
-                     player.sendMessage(Text.literal(var13.isEmpty() ? "武器已交还。" : "背包无空位，武器暂留。"), false);
+                     player.sendMessage(Text.literal(this.displayName() + "：" + (var13.isEmpty() ? "武器已交还。" : "背包无空位，武器暂留。")), false);
                      return ActionResult.CONSUME;
                   } else if (var4
                      && var5 != null
@@ -442,7 +436,7 @@ public final class LightUnitEntity extends VillagerEntity {
                      && this.getMainHandStack().isEmpty()) {
                      this.equipStack(EquipmentSlot.MAINHAND, var7.split(1));
                      this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
-                     player.sendMessage(Text.literal("已收下武器。远程武器需要另备弹药。"), false);
+                     player.sendMessage(Text.literal(this.displayName() + "：已收下武器。远程武器需要另备弹药。"), false);
                      return ActionResult.CONSUME;
                   } else if (var4
                      && var5.kind() == LightUnitLedger.Kind.SOLDIER
@@ -454,13 +448,13 @@ public final class LightUnitEntity extends VillagerEntity {
                      ItemStack var12 = var7.copyWithCount(Math.min(var7.getCount(), 16));
                      int var15 = var12.getCount() - this.supplies.addStack(var12).getCount();
                      var7.decrement(var15);
-                     player.sendMessage(Text.literal(var15 > 0 ? "已收下 " + var15 + " 份军需。" : "军需袋装满了。"), false);
+                     player.sendMessage(Text.literal(this.displayName() + "：" + (var15 > 0 ? "已收下 " + var15 + " 份军需。" : "军需袋装满了。")), false);
                      return ActionResult.CONSUME;
                   } else if (var4 && var7.getItem() instanceof HoeItem && !this.busyCargo() && this.getMainHandStack().isEmpty()) {
                      ItemStack var11 = var7.split(1);
                      this.equipStack(EquipmentSlot.MAINHAND, var11);
                      this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
-                     player.sendMessage(Text.literal("锄头收下了，东家。"), false);
+                     player.sendMessage(Text.literal(this.displayName() + "：锄头收下了，东家。"), false);
                      return ActionResult.CONSUME;
                   } else {
                      WorkerNetwork.select(var3, this);
@@ -495,11 +489,11 @@ public final class LightUnitEntity extends VillagerEntity {
    public String statusLine() {
       MinecraftServer var1 = this.getServer();
       LightUnitLedger.Unit var2 = LightUnitEconomy.unit(var1, this.unitId());
-      return var2 == null
+      return this.displayName() + "：" + (var2 == null
             || var2.retry() <= 0 && !var2.due(var1.getOverworld().getTime())
             || this.state != WorkerWork.State.WORKING && this.state != WorkerWork.State.IDLE
          ? this.state.line()
-         : WorkerWork.State.WAGE_DUE.line();
+         : WorkerWork.State.WAGE_DUE.line());
    }
 
    @Override
@@ -1367,7 +1361,7 @@ public final class LightUnitEntity extends VillagerEntity {
          LightUnitLedger.Unit unit = LightUnitEconomy.unit(this.getServer(), this.unitId());
          ServerPlayerEntity owner = unit == null || unit.owner() == null ? null
             : this.getServer().getPlayerManager().getPlayer(unit.owner());
-         if (owner != null) owner.sendMessage(Text.literal(message), false);
+         if (owner != null) owner.sendMessage(Text.literal(this.displayName() + "：" + message), false);
       }
       this.fetchSeed = false;
       this.seedPreparation.clear();
@@ -2006,7 +2000,7 @@ public final class LightUnitEntity extends VillagerEntity {
                && var1.setBlockState(var25, Blocks.BARREL.getDefaultState(), 3)
                && (var10 = var1.getBlockEntity(var25)) instanceof BarrelBlockEntity) {
                BarrelBlockEntity var9 = (BarrelBlockEntity)var10;
-               var9.setCustomName(Text.literal(this.getName().getString() + "的遗物"));
+               var9.setCustomName(Text.literal(LightNames.relic(this.personalName())));
 
                for (int var11 = 0; var11 < var2.size(); var11++) {
                   var9.setStack(var11, (ItemStack)var2.get(var11));
@@ -2031,6 +2025,7 @@ public final class LightUnitEntity extends VillagerEntity {
       super.writeCustomDataToNbt(nbt);
       NbtCompound var2 = new NbtCompound();
       nbt.put("societybots:light_unit_v1", var2);
+      var2.putString("PersonalName", this.personalName());
       if (this.boundContract != null) {
          var2.putUuid("WorkContract", this.boundContract);
       }
@@ -2071,6 +2066,7 @@ public final class LightUnitEntity extends VillagerEntity {
       this.setCanPickUpLoot(false);
       this.setPersistent();
       nbt = nbt.contains("societybots:light_unit_v1", 10) ? nbt.getCompound("societybots:light_unit_v1") : nbt;
+      this.personalName = LightUnitNames.get(this.getServer()).remember(this.unitId(), nbt.getString("PersonalName"));
       this.boundContract = nbt.containsUuid("WorkContract") ? nbt.getUuid("WorkContract") : null;
       this.haulOrderer = nbt.containsUuid("HaulOrderer") ? nbt.getUuid("HaulOrderer") : null;
 
@@ -2110,6 +2106,8 @@ public final class LightUnitEntity extends VillagerEntity {
       if (this.kind == WorkerWork.Kind.FARM) this.seedPreparation.begin(this.getWorld().getTime());
       this.supplies.readNbtList(nbt.getList("Supplies", 10));
       this.cargo.readNbtList(nbt.getList("Cargo", 10));
+      var entry = LightUnitEconomy.unit(this.getServer(), this.unitId());
+      if (entry != null) this.updateDisplayName(entry);
       this.repaint();
    }
 

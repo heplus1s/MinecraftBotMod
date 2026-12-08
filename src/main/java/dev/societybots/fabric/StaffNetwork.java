@@ -239,8 +239,8 @@ final class StaffNetwork {
             UUID token = packet.readUuid();
             int kind = packet.readUnsignedByte(), count = packet.readUnsignedByte();
             String owner = packet.readString(16);
-            if (packet.isReadable() || kind > 2 || count < 1 || count > LightAdminSpawn.MAX_BATCH
-                || !owner.isEmpty() && !Roster.validName(owner)) return;
+            if (packet.isReadable() || kind != 0 || count < 1 || count > LightAdminSpawn.MAX_BATCH
+                || !owner.isEmpty()) return;
             server.execute(() -> {
                if (!human(player) || !ResidentActors.canConfigure(player.getCommandSource())) return;
                if (!consume(player, token)) {

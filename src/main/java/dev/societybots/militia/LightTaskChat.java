@@ -7,14 +7,33 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.text.Text;
 import java.util.Objects;
 
-/** Explicit owner speech only. Selection is the existing right-click selection, not a new name registry. */
+/** Explicit owner speech only; a personal name takes precedence over the right-click selection. */
 public final class LightTaskChat {
     private LightTaskChat() {}
     public static boolean handle(ServerPlayerEntity owner,String raw) {
         String text=OrderLanguage.normalize(raw);
+        var nearby=owner.getServerWorld().getEntitiesByClass(LightUnitEntity.class,owner.getBoundingBox().expand(24),
+                light->light.isAlive() && light.squaredDistanceTo(owner)<=576);
+        String speech=text;
+        var named=nearby.stream().filter(light->LightNames.addressedBody(speech,light.personalName()).isPresent()).toList();
+        boolean byName=!named.isEmpty();
+        LightUnitEntity namedWorker=null;
+        if(byName) {
+            var owned=named.stream().filter(light->LightEmployeeControl.taskAuthorized(
+                    LightUnitEconomy.unit(owner.getServer(),light.unitId()),owner.getUuid())).toList();
+            if(owned.size()!=1) {
+                owner.sendMessage(Text.literal(named.get(0).displayName()+"："+
+                        (owned.isEmpty()?"目前不归您调遣。":"附近有重名工人，请走近后再点名。")),false);
+                return true;
+            }
+            namedWorker=owned.get(0);
+            text=LightNames.addressedBody(text,namedWorker.personalName()).orElseThrow();
+            WorkerNetwork.selectForChat(owner,namedWorker);
+        }
         boolean addressed=text.matches("^@?(?:轻量工人|领地工人|工人)(?:[ ,:!！、，：]|(?=去|过来|跟|集合|砍|采集|种|搬|停)).*");
+        addressed=addressed || byName;
         text=text.replaceFirst("^@?(?:轻量工人|领地工人|工人)[ ,:!！、，：]*", "");
-        var worker=WorkerNetwork.chatSelected(owner);
+        var worker=byName?namedWorker:WorkerNetwork.chatSelected(owner);
         if(worker==null && addressed) {
             var candidates=owner.getServerWorld().getEntitiesByClass(LightUnitEntity.class,owner.getBoundingBox().expand(24),
                     light->light.isAlive() && LightEmployeeControl.taskAuthorized(
@@ -29,11 +48,11 @@ public final class LightTaskChat {
         if(!addressed && !OrderLanguage.body(text).matches("^(?:去|把|在|从|过来|跟|随|到我|集合|砍|采集|收集|捡|拾取|摘|种|收麦|收割|搬|运货|运东西|停|取消任务|歇工).*")) return false;
         var unit=LightUnitEconomy.unit(owner.getServer(),worker.unitId());
         if(!LightEmployeeControl.taskAuthorized(unit,owner.getUuid())) {
-            if(addressed) owner.sendMessage(Text.literal("这位工人目前不归您调遣。"),false);
+            if(addressed) owner.sendMessage(Text.literal(worker.displayName()+"：目前不归您调遣。"),false);
             return addressed;
         }
         if(LightTaskOrders.rules(text).isEmpty()) {
-            if(addressed) owner.sendMessage(Text.literal("东家，请直接说要我做什么。"),false);
+            if(addressed) owner.sendMessage(Text.literal(worker.displayName()+"：东家，请直接说要我做什么。"),false);
             return addressed;
         }
         var light=worker;
@@ -48,7 +67,7 @@ public final class LightTaskChat {
         // Stop immediately, even when the model lane is slow; the one permitted proposal cannot restart work.
         if(LightTaskOrders.rules(command).orElseThrow()==LightTaskOrders.Task.STOP) {
             boolean stopped=light.assignOwnerTask(owner,LightTaskOrders.Task.STOP,null,null);
-            owner.sendMessage(Text.literal(stopped?"东家，我停工候着，手里的东西留好。":"这位工人正在执行合同任务，暂时接不了。"),false);
+            owner.sendMessage(Text.literal(light.displayName()+"："+(stopped?"东家，我停工候着，手里的东西留好。":"正在执行合同任务，暂时接不了。")),false);
             return true;
         }
         pending.whenComplete((decision,error)->owner.getServer().execute(()->{
@@ -69,7 +88,7 @@ public final class LightTaskChat {
                 case HAUL -> "东家，我按记下的两个箱子搬货。";
                 case STOP -> "东家，我停工候着，手里的东西留好。";
             }:"东家，工位、材料或权限还没齐，这活暂时接不了。";
-            owner.sendMessage(Text.literal(ack),false);
+            owner.sendMessage(Text.literal(light.displayName()+"："+ack),false);
         }));
         return true;
     }

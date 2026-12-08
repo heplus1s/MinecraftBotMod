@@ -33,6 +33,15 @@ public final class WorkerNetwork {
       return liveSelected(owner, SELECTED.get(owner));
    }
 
+   static void selectForChat(ServerPlayerEntity owner, LightUnitEntity unit) {
+      if (!human(owner) || unit.getWorld()!=owner.getServerWorld() || unit.squaredDistanceTo(owner)>576
+            || !LightEmployeeControl.taskAuthorized(LightUnitEconomy.unit(owner.getServer(),unit.unitId()),owner.getUuid())) return;
+      var old=SELECTED.get(owner);
+      boolean same=old!=null && unit.unitId().equals(old.worker()) && owner.getServerWorld().getTime()<old.expires();
+      SELECTED.put(owner,new Selection(unit.unitId(),same?old.source():null,same?old.target():null,
+            owner.getServerWorld().getTime()+2400L));
+   }
+
    static BlockPos chatSource(ServerPlayerEntity owner) {
       var selection = SELECTED.get(owner);
       return chatSelected(owner) == null || selection == null ? null : selection.source();
@@ -63,7 +72,7 @@ public final class WorkerNetwork {
          if (var3.readableBytes() == 17) {
             UUID var5 = var3.readUuid();
             short var6 = var3.readUnsignedByte();
-            if (var6 <= 15) {
+            if (personalActionAllowed(var6)) {
                var0.execute(() -> {
                   if (human(var1)) {
                      WorkerNetwork.Session var3x = SESSIONS.get(var1);
@@ -105,6 +114,8 @@ public final class WorkerNetwork {
          }
       });
    }
+
+   static boolean personalActionAllowed(int action) { return action >= 2 && action <= 15; }
 
    static void select(ServerPlayerEntity var0, LightUnitEntity var1) {
       if (human(var0) && var1.getWorld() == var0.getServerWorld() && !(var1.squaredDistanceTo(var0) > 36.0)) {
@@ -178,7 +189,8 @@ public final class WorkerNetwork {
          var7.writeByte(var9);
          var7.writeByte(var2 == null ? 0 : var2.op());
          var7.writeString(var2 == null ? "" : var2.exact(), 512);
-         var7.writeString(var3 == null ? "" : var3.substring(0, Math.min(var3.length(), 512)), 512);
+         String notice = (var5 == null ? "" : var5.displayName() + "：") + (var3 == null ? "" : var3);
+         var7.writeString(notice.substring(0, Math.min(notice.length(), 512)), 512);
          ServerPlayNetworking.send(var0, VIEW, var7);
       }
    }
@@ -214,11 +226,8 @@ public final class WorkerNetwork {
 
    private static void run(ServerPlayerEntity var0, int var1) {
       ServerWorld var2 = var0.getServerWorld();
-      if (var1 <= 1) {
-         if (var0.hasPermissionLevel(2)) {
-            LightAdminSpawn.request(var0.getCommandSource(), 1, var1 == 0 ? 1 : 10, "", null);
-         }
-      } else {
+      if (var1 < 2 || var1 > 7) return;
+      {
          WorkerNetwork.Selection var3 = SELECTED.get(var0);
          LightUnitEntity var4 = liveSelected(var0, var3);
          if (var4 == null || !var4.belongs(var0.getUuid())) {
@@ -260,7 +269,8 @@ public final class WorkerNetwork {
    }
 
    private static void say(ServerPlayerEntity var0, String var1) {
-      var0.sendMessage(Text.literal(var1), false);
+      var unit = chatSelected(var0);
+      var0.sendMessage(Text.literal((unit == null ? "" : unit.displayName() + "：") + var1), false);
    }
 
    private record Selection(UUID worker, BlockPos source, BlockPos target, long expires) {
