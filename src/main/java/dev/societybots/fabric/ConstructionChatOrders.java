@@ -28,7 +28,7 @@ final class ConstructionChatOrders {
    private static final String NAME = "([\\p{L}\\p{N}_-]{1,24})";
    private static final String SIZE = "([1-4一二两三四])\\s*[xX×＊*乘] *([1-4一二两三四])";
    private static final String FLOOR = "(?:的)?(?:地板|地面|平台)[。！!]*";
-   private static final Pattern ADDRESS = Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})(?:\\s+|[，,:：]\\s*)(.+)$");
+   private static final Pattern ADDRESS = Pattern.compile("^[@＠]([\\p{L}\\p{N}_]{1,24})(?:\\s+|[，,:：]\\s*)(.+)$");
    private static final Pattern TOOLS_FIRST = Pattern.compile(
       "^(?:请|帮我|给我)*\\s*用\\s*([\\p{L}\\p{N}_-]{1,24})\\s*在\\s*([\\p{L}\\p{N}_-]{1,24})\\s*(?:铺设|铺)\\s*(?:一块\\s*)?([1-4一二两三四])\\s*[xX×＊*乘] *([1-4一二两三四])\\s*(?:的)?(?:地板|地面|平台)[。！!]*$"
    );
@@ -201,7 +201,8 @@ final class ConstructionChatOrders {
    }
 
    private static boolean isBlueprintSpeech(String var0) {
-      return var0.matches(".*(?:建造|修建|搭建|盖|建一|建个|建座|建筑|照图).*(?:城堡|居民区|房|哨塔|井|蓝图|村|建筑|小屋|地堡|要塞|路灯).*")
+      return (var0.matches(".*(?:建造|修建|搭建|盖|建一|建个|建座|建筑|照图).*(?:城堡|居民区|房|哨塔|井|蓝图|村|建筑|小屋|地堡|要塞|路灯).*")
+         || var0.matches("^(?:请|帮我)?把这栋房盖完[。！!]*$"))
          && !var0.matches(".*(?:不要|别建|先别|不许|假如|怎么|如何|为什么|是不是|/).*")
          && !var0.endsWith("？")
          && !var0.endsWith("?");

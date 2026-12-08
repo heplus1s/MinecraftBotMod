@@ -405,7 +405,7 @@ public final class SocietyBotsMod implements ModInitializer {
                                  if (var14) {
                                     var1.sendMessage(Text.literal("【Bot】这句是给哪一位？请点名，暂未派工。"), false);
                                  } else {
-                                    if (var23.size() == 1 && var4.matches(".*(?:轻量|工人|人手).*(?:缺粮|停工|状态|情况).*|.*(?:缺粮|停工).*(?:轻量|工人|人手).*")) {
+                                    if (var23.size() == 1 && dev.societybots.core.ProfessionOrderText.asksLightWorkerStatus(var4)) {
                                        UUID var24 = (UUID)var23.iterator().next();
                                        boolean var27 = StaffEconomy.read(var1)
                                           .tables()

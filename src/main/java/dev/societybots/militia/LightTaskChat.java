@@ -16,24 +16,29 @@ public final class LightTaskChat {
                 light->light.isAlive() && light.squaredDistanceTo(owner)<=576);
         String speech=text;
         var named=nearby.stream().filter(light->LightNames.addressedBody(speech,light.personalName()).isPresent()).toList();
-        boolean byName=!named.isEmpty();
+        var selected=WorkerNetwork.chatSelected(owner);
+        var choice=LightNames.selectForChat(text,nearby.stream().map(light->new LightNames.ChatCandidate(
+                light.unitId(),light.personalName(),LightEmployeeControl.taskAuthorized(
+                        LightUnitEconomy.unit(owner.getServer(),light.unitId()),owner.getUuid()))).toList(),
+                selected==null?null:selected.unitId());
+        boolean byName=choice.addressed();
         LightUnitEntity namedWorker=null;
         if(byName) {
             var owned=named.stream().filter(light->LightEmployeeControl.taskAuthorized(
                     LightUnitEconomy.unit(owner.getServer(),light.unitId()),owner.getUuid())).toList();
-            if(owned.size()!=1) {
+            if(choice.unit()==null) {
                 owner.sendMessage(Text.literal(named.get(0).displayName()+"："+
                         (owned.isEmpty()?"目前不归您调遣。":"附近有重名工人，请走近后再点名。")),false);
                 return true;
             }
-            namedWorker=owned.get(0);
+            namedWorker=named.stream().filter(light->light.unitId().equals(choice.unit())).findFirst().orElseThrow();
             text=LightNames.addressedBody(text,namedWorker.personalName()).orElseThrow();
             WorkerNetwork.selectForChat(owner,namedWorker);
         }
         boolean addressed=text.matches("^@?(?:轻量工人|领地工人|工人)(?:[ ,:!！、，：]|(?=去|过来|跟|集合|砍|采集|种|搬|停)).*");
         addressed=addressed || byName;
         text=text.replaceFirst("^@?(?:轻量工人|领地工人|工人)[ ,:!！、，：]*", "");
-        var worker=byName?namedWorker:WorkerNetwork.chatSelected(owner);
+        var worker=byName?namedWorker:selected;
         if(worker==null && addressed) {
             var candidates=owner.getServerWorld().getEntitiesByClass(LightUnitEntity.class,owner.getBoundingBox().expand(24),
                     light->light.isAlive() && LightEmployeeControl.taskAuthorized(

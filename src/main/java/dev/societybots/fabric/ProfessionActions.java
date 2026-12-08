@@ -304,6 +304,10 @@ final class ProfessionActions {
                ProfessionOrderText.Request var6 = (ProfessionOrderText.Request)var13.orElseThrow();
                String var7 = var6.verb();
                if (var7.equals("搬运")) {
+                  if (var6.quantity() == 0 || var6.variant().isEmpty()) {
+                     say(var0, "要搬哪种物品、多少件？请登记取货箱，再说物品、件数和目的箱「" + var6.destination() + "」。暂未派工。");
+                     return true;
+                  }
                   say(
                      var0,
                      plan(var0, var6.bot(), BotOccupation.Profession.TRANSPORTER, var6.site(), var6.quantity(), var6.variant(), var6.destination(), false, true)

@@ -20,7 +20,7 @@ public final class ChatWorkOrder {
             +"(?:[，, ]*(?:挖到|共挖|目标)\\s*([1-9][0-9]{0,2})\\s*颗?(?:就停)?)?"
             +"(?:[，, ]*(?:放进|送到|交到)\\s*([\\p{L}\\p{N}_-]{1,24}))?[。！!]?$");
     private static final Pattern SCOUT=Pattern.compile("^(?:请)?侦察\\s*(?:(东北|东南|西南|西北|东|南|西|北)(?:方向)?(?:的)?)?(前哨站|敌对据点)[。！!]?$");
-    private static final Pattern CLEAR=Pattern.compile("^(?:请)?清理\\s*(前哨站|敌对据点)(?:[：: ]+([\\p{L}\\p{N}_-]{1,24}))?[。！!]?$");
+    private static final Pattern CLEAR=Pattern.compile("^(?:请)?(?:去)?清理\\s*(前哨站|敌对据点)(?:[：: ]*([\\p{L}\\p{N}_-]{1,24}))?[。！!]?$");
     private static final Pattern WOOD=Pattern.compile("^(?:请)?(?:去|到|在)?\\s*(东北|东南|西南|西北|东|南|西|北)(?:方向|方)?(?:的)?林地(?:内|里)?"
             +"[，, ]*(?:给我)?(?:采集木头|采集原木|砍木头|砍树)"
             +"(?:[，, ]*(?:采|砍|目标)\\s*([1-9][0-9]{0,2})\\s*根?(?:就停)?)?"
@@ -121,6 +121,7 @@ public final class ChatWorkOrder {
         phrase=phrase.replace("帮我", "").replace("给我", "").strip();
         phrase=phrase.replaceAll("挖(?:一点|点|些)(?:钻石)","挖钻石")
                 .replaceAll("(?:砍|采集)(?:一点|点|些)(木头|原木|树)","砍$1");
+        phrase=phrase.replaceFirst("^把周围的树砍了[.!]?$", "砍树");
         if(phrase.matches("^去(?:挖|砍|采集).*$")) phrase=phrase.substring(1);
         String feet=null;
         var feetPrefix=Pattern.compile("^(?:就)?(?:从|在)(?:你|我)(?:的)?脚下(?:开始)?(.*)$").matcher(phrase);

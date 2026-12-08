@@ -38,6 +38,17 @@ public final class LightNames {
         return prefix + "·" + name;
     }
     public static String relic(String name) { return name + "的遗物"; }
+    public record ChatCandidate(UUID id, String name, boolean authorized) {}
+    public record ChatSelection(boolean addressed, UUID unit) {}
+
+    /** A spoken name wins over the panel selection; an ambiguous/unowned name never falls back. */
+    public static ChatSelection selectForChat(String text, List<ChatCandidate> nearby, UUID selected) {
+        var named = nearby.stream().filter(unit -> addressedBody(text, unit.name()).isPresent()).toList();
+        if (named.isEmpty()) return new ChatSelection(false, selected);
+        var owned = named.stream().filter(ChatCandidate::authorized).toList();
+        return new ChatSelection(true, owned.size() == 1 ? owned.get(0).id() : null);
+    }
+
     /** Match a leading personal name, optionally with its displayed identity prefix. */
     public static Optional<String> addressedBody(String text, String name) {
         String body = text.strip().replaceFirst("^@", "");
