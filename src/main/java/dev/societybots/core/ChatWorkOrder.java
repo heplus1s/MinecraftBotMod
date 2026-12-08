@@ -57,7 +57,7 @@ public final class ChatWorkOrder {
         }
         public boolean needsMiningDetails() { return kind==Kind.MINE_DIAMONDS && missing().isPresent(); }
 
-        /** Each reply only fills the currently asked field; it cannot replace a requested worker, job or previous answer. */
+        /** Field-only legacy clarification; revisions use revise() to replace location or intent explicitly. */
         public Optional<Draft> supplement(String input) {
             if(input==null || input.length()>48 || missing().isEmpty()) return Optional.empty();
             String value=input.strip();
@@ -94,10 +94,10 @@ public final class ChatWorkOrder {
     /** Do not send an unresolved addressed work request into the ordinary conversational reply path. */
     public static boolean resemblesAction(String raw) {
         if(raw==null || raw.length()>256) return false;
-        String input=raw.strip();
+        String input=OrderLanguage.body(raw);
         var head=header(input);
         var body=head.matches()?head.group(2).strip():input;
-        return ACTION_REQUEST.matcher(body).matches();
+        return !OrderLanguage.unsafeRequest(input) && ACTION_REQUEST.matcher(body).matches();
     }
     private static java.util.regex.Matcher header(String raw) {
         var punctuated=HEAD.matcher(raw);
@@ -109,17 +109,23 @@ public final class ChatWorkOrder {
     /** Only an explicitly addressed, unambiguous subset of chat may create a draft. Model prose cannot post one. */
     public static Optional<Draft> parse(String raw,Map<String,UUID> online) {
         if(raw==null || raw.length()>256) return Optional.empty();
-        var head=header(raw.strip());
-        if(!head.matches()) return Optional.empty();
-        var relevant=new HashMap<String,UUID>();
-        online.forEach((name,id)->relevant.put(name.toLowerCase(Locale.ROOT),id));
-        var workers=new LinkedHashSet<UUID>();
-        for(var named:head.group(1).split(" +")) {
-            var name=(named.startsWith("@") || named.startsWith("＠"))?named.substring(1):named;
-            var id=relevant.get(name.toLowerCase(Locale.ROOT));
-            if(id==null || !workers.add(id)) return Optional.empty();
-        }
-        String phrase=head.group(2).strip();
+        var address=Mentions.address(raw,online.keySet());
+        if(address.names().isEmpty()) return Optional.empty();
+        return parseBody(address.body(),address.names().stream().map(online::get).distinct().toList());
+    }
+
+    /** Also used to hold an unaddressed request until the player supplies a live Bot name. */
+    public static Optional<Draft> parseBody(String raw,List<UUID> workers) {
+        if(raw==null || raw.length()>256 || OrderLanguage.unsafeRequest(raw)) return Optional.empty();
+        String phrase=OrderLanguage.body(raw).replaceAll("[,:;]+", " ").replaceFirst("^(?:改成|改为|换成)\\s*", "");
+        phrase=phrase.replace("帮我", "").replace("给我", "").strip();
+        phrase=phrase.replaceAll("挖(?:一点|点|些)(?:钻石)","挖钻石")
+                .replaceAll("(?:砍|采集)(?:一点|点|些)(木头|原木|树)","砍$1");
+        if(phrase.matches("^去(?:挖|砍|采集).*$")) phrase=phrase.substring(1);
+        String feet=null;
+        var feetPrefix=Pattern.compile("^(?:就)?(?:从|在)(?:你|我)(?:的)?脚下(?:开始)?(.*)$").matcher(phrase);
+        if(feetPrefix.matches()) { feet=BOT_FEET; phrase=feetPrefix.group(1).strip(); }
+        phrase=phrase.replaceFirst("[.!]+$", "");
         boolean asMany=phrase.contains("挖尽可能多的钻石");
         var mining=MINE.matcher(phrase.replace("挖尽可能多的钻石","挖钻石"));
         if(mining.matches()) {
@@ -128,9 +134,11 @@ public final class ChatWorkOrder {
             String label=mining.group(1);
             var directionOnly=label==null?null:DIRECTIONAL_AREA.matcher(label);
             Bearing bearing=directionOnly!=null && directionOnly.matches()?direction(directionOnly.group(1)):null;
-            return Optional.of(new Draft(List.copyOf(workers),Kind.MINE_DIAMONDS,bearing==null?label:null,
+            return Optional.of(new Draft(List.copyOf(workers),Kind.MINE_DIAMONDS,feet!=null?feet:bearing==null?label:null,
                     count,mining.group(3),null,bearing,asMany));
         }
+        if(phrase.matches("(?:采集木头|采集原木|砍木头|砍原木|砍树)[.!]?"))
+            return Optional.of(new Draft(workers,Kind.COLLECT_WOOD,feet,null,null,null,null));
         var wood=WOOD.matcher(phrase);
         if(wood.matches()) {
             Integer count=wood.group(2)==null?null:Integer.valueOf(wood.group(2));
@@ -152,6 +160,44 @@ public final class ChatWorkOrder {
         if(clear.matches()) return Optional.of(new Draft(List.copyOf(workers),Kind.CLEAR,clear.group(2),null,null,site(clear.group(1)),null));
         return Optional.empty();
     }
+    public static boolean gathering(Draft draft) {
+        return draft.kind()==Kind.MINE_DIAMONDS || draft.kind()==Kind.COLLECT_WOOD;
+    }
+    /** Optional quota/depot defaults allow a bounded real job to start in one turn. */
+    public static Draft readyToStart(Draft draft) {
+        if(!gathering(draft)) return draft;
+        return new Draft(draft.workers(),draft.kind(),draft.areaOrMarker()==null?BOT_FEET:draft.areaOrMarker(),
+                draft.quota()==null?AS_MANY_CAP:draft.quota(),draft.warehouse(),draft.siteKind(),draft.bearing(),
+                draft.asManyAsPossible() || draft.warehouse()==null);
+    }
+    public static Draft forWorkers(Draft draft,List<UUID> workers) {
+        return new Draft(workers,draft.kind(),draft.areaOrMarker(),draft.quota(),draft.warehouse(),draft.siteKind(),draft.bearing(),draft.asManyAsPossible());
+    }
+    /** A location correction takes precedence over the currently requested optional field. */
+    public static Optional<Draft> revise(Draft prior,String input) {
+        if(input==null || OrderLanguage.unsafeRequest(input)) return Optional.empty();
+        String value=OrderLanguage.body(input);
+        var replacement=parseBody(value,prior.workers());
+        if(replacement.isPresent()) return replacement;
+        if(gathering(prior)) {
+            String location=underFoot(value)?BOT_FEET:null;
+            var place=Pattern.compile("^(?:改去|改到|换到|改在|去|到|在|从)\\s*([\\p{L}\\p{N}_-]{1,24}?)(?:开始)?(?:挖|采集|砍树)?$").matcher(value);
+            if(location==null && place.matches() && !value.contains("脚下")) location=place.group(1);
+            if(location==null && value.matches("[\\p{L}\\p{N}_-]{1,20}(?:矿区|林地|工区)")) location=value;
+            if(location!=null) return Optional.of(new Draft(prior.workers(),prior.kind(),location,prior.quota(),prior.warehouse(),prior.siteKind(),null,prior.asManyAsPossible()));
+        }
+        return prior.supplement(value);
+    }
+    /** Prefer a usable existing home; never create a home or guess a third location. */
+    public static <T> Optional<T> defaultStart(T home,T self,java.util.function.Predicate<T> safe) {
+        if(home!=null && safe.test(home)) return Optional.of(home);
+        return self!=null && safe.test(self)?Optional.of(self):Optional.empty();
+    }
+    public static String startAcknowledgement(Kind kind,boolean local,boolean correction) {
+        if(correction) return "好，我改到那边继续。";
+        return local?(kind==Kind.COLLECT_WOOD?"好，我先从我这边开始采集。":"好，我先从我这边开始挖。") : "好，我去那边开工。";
+    }
+
     private static SiteKind site(String label) {
         return "前哨站".equals(label)?SiteKind.OUTPOST:SiteKind.HOSTILE_SITE;
     }

@@ -3,29 +3,38 @@ package dev.societybots.core;
 import java.util.*;
 import java.util.regex.*;
 
-/** Normal chat addressing with Tab-completed names or @name. No action or authorization data is emitted by this parser. */
+/** Resolve only observed live Bot names, including Chinese names adjacent to an order. */
 public final class Mentions {
     private Mentions() {}
-    private static final Pattern AT = Pattern.compile("(?<![\\p{L}\\p{N}_@])[@＠]([A-Za-z0-9_]{1,16})(?![A-Za-z0-9_])");
-    // Vanilla Tab inserts the username as plain text. Treat it as a direct
-    // address only at the start, not every mention in an ordinary sentence.
-    private static final Pattern LEADING = Pattern.compile(
-            "^\\s*([A-Za-z0-9_]{1,16})(?=$|[\\s,，:：!！?？、])",Pattern.UNICODE_CHARACTER_CLASS);
+    public record Address(Set<String> names,String body) {
+        public Address { names=Collections.unmodifiableSet(new LinkedHashSet<>(names)); }
+    }
+    public static Address address(String message,Set<String> onlineNames) {
+        if(message==null || message.length()>512) return new Address(Set.of(),"");
+        String text=OrderLanguage.normalize(message);
+        boolean order=text.matches(".*(?:挖|采|砍|木头|原木|钻石|脚下|矿区|林地|改去|改到|换到|改成|改为|工作|加工|种|钓鱼|搬运|剪羊毛|喂养|繁殖|清理|侦察|从|坐标).*");
+        var names=new LinkedHashSet<String>();
+        var sorted=new ArrayList<>(onlineNames);
+        sorted.sort(Comparator.comparingInt(String::length).reversed().thenComparing(String::compareTo));
+        for(String name:sorted) {
+            if(name.isBlank()) continue;
+            String normalized=OrderLanguage.normalize(name);
+            boolean latin=normalized.matches("[A-Za-z0-9_]+");
+            String edges=latin?"(?<![A-Za-z0-9_@])@?" : "(?<!@)@?";
+            var matcher=Pattern.compile(edges+Pattern.quote(normalized)+(latin?"(?![A-Za-z0-9_])":""),Pattern.CASE_INSENSITIVE|Pattern.UNICODE_CASE).matcher(text);
+            var out=new StringBuffer();
+            while(matcher.find()) {
+                boolean explicit=matcher.group().startsWith("@");
+                boolean leading=text.substring(0,matcher.start()).isBlank();
+                if(explicit || leading || order) {
+                    names.add(name); matcher.appendReplacement(out," ");
+                }
+            }
+            matcher.appendTail(out); text=out.toString();
+        }
+        return new Address(names,OrderLanguage.body(text));
+    }
     public static Set<String> namedBots(String message, Set<String> onlineNames) {
-        if (message==null || message.length()>512) return Set.of();
-        var result = new LinkedHashSet<String>();
-        var lookup = new HashMap<String,String>();
-        for (String name:onlineNames) lookup.put(name.toLowerCase(Locale.ROOT),name);
-        var direct=LEADING.matcher(message);
-        if(direct.find()) {
-            var match=lookup.get(direct.group(1).toLowerCase(Locale.ROOT));
-            if(match!=null) result.add(match);
-        }
-        var m=AT.matcher(message);
-        while(m.find() && result.size()<2) {
-            var match=lookup.get(m.group(1).toLowerCase(Locale.ROOT));
-            if(match!=null) result.add(match);
-        }
-        return Collections.unmodifiableSet(result);
+        return address(message,onlineNames).names();
     }
 }

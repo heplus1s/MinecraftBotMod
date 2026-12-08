@@ -10,6 +10,7 @@ import dev.societybots.core.ArcadePreference;
 import dev.societybots.core.ChatAttention;
 import dev.societybots.core.ChatLine;
 import dev.societybots.core.ChatWorkOrder;
+import dev.societybots.core.ChatOrderProposal;
 import dev.societybots.core.CounterVisit;
 import dev.societybots.core.DecisionTicket;
 import dev.societybots.core.Employment;
@@ -358,6 +359,7 @@ public final class SocietyBotsMod implements ModInitializer {
                                  }
 
                                  Set var11 = var10 == null ? Set.of() : var10.focus.active(var6, var7);
+                                 if (var9.isEmpty() && var11.isEmpty() && ChatOrderIntake.rememberUnaddressed(var1, var4)) { ORDER_REQUESTS.remove(var1); return; }
                                  String var12 = null;
                                  Set var13 = Set.of();
                                  boolean var14 = false;
@@ -431,6 +433,10 @@ public final class SocietyBotsMod implements ModInitializer {
                                     }
 
                                     String var26 = var12 == null ? var4 : var12;
+                                    ChatOrderRequest previousOrderRequest = ORDER_REQUESTS.get(var1);
+                                    var addressedOrder = Mentions.address(var26, var5.keySet());
+                                    if (addressedOrder.names().size() == 1)
+                                       var26 = "@" + addressedOrder.names().iterator().next() + " " + addressedOrder.body();
                                     if (!ProfessionActions.handle(var1, var26)
                                        && !ConstructionChatOrders.handle(var1, var26)
                                        && !ChatOrderIntake.handle(var1, var26, var5)) {
@@ -486,7 +492,7 @@ public final class SocietyBotsMod implements ModInitializer {
                                           }
                                        }
                                     } else {
-                                       ORDER_REQUESTS.remove(var1);
+                                       if (previousOrderRequest != null) ORDER_REQUESTS.remove(var1, previousOrderRequest);
                                     }
                                  }
                               }
@@ -1068,6 +1074,53 @@ public final class SocietyBotsMod implements ModInitializer {
       } else {
          return false;
       }
+   }
+
+   /** Ambiguous gathering language uses the existing local planner; offline rules remain available. */
+   static boolean requestGatherOrder(ServerPlayerEntity owner, String text, Map<String, UUID> names) {
+      if (!ChatOrderProposal.eligible(text, names)) return false;
+      var address = Mentions.address(text, names.keySet());
+      var bot = owner.getServer().getPlayerManager().getPlayer(names.get(address.names().iterator().next()));
+      var fallback = ChatOrderProposal.fallback(text, names);
+      if (bot == null || !StaffEconomy.read(owner).signed().containsKey(bot.getUuid())) {
+         owner.sendMessage(Text.literal("【Bot 工单】点名的 Bot 不在你可指派的名单里，未派工。"), false);
+         return true;
+      }
+      if (!MODEL.plan()) {
+         fallback.ifPresentOrElse(draft -> ChatOrderIntake.accept(owner, draft),
+               () -> owner.sendMessage(Text.literal("【Bot 工单】没听清要在哪儿做，请再说一下地点。"), false));
+         return true;
+      }
+      if (fallback.isPresent() && !ChatOrderIntake.stage(owner, fallback.orElseThrow())) return true;
+      var server = owner.getServer();
+      var world = owner.getServerWorld();
+      var stamp = ordinaryStamp(bot);
+      var ticket = new ChatOrderRequest(UUID.randomUUID(), bot);
+      ORDER_REQUESTS.put(owner, ticket);
+      IndependentAutonomy.playerOrder(bot);
+      var body = request(96);
+      body.getAsJsonObject("options").addProperty("temperature", 0);
+      body.add("format", JsonParser.parseString("{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"intent\":{\"enum\":[\"MINE_DIAMONDS\",\"COLLECT_WOOD\",\"unknown\"]},\"site\":{\"type\":\"string\"}},\"required\":[\"target\",\"intent\",\"site\"],\"additionalProperties\":false}"));
+      turn(body.getAsJsonArray("messages"), "system", "提取 Minecraft 玩家本轮采集命令，只输出 JSON。target 必须是玩家实际点名的在线 Bot："
+            + String.join("、", address.names()) + "。intent 只选挖钻石 MINE_DIAMONDS、采木 COLLECT_WOOD；其他 unknown。"
+            + "site 照抄实际地点，不带去/在；从你脚下用 @bot_feet，没说地点留空。不要执行、补造地点或权限。");
+      turn(body.getAsJsonArray("messages"), "user", text);
+      var submitted = LANES.submit(bot.getUuid(), ModelLanes.Lane.ACTION, () -> call(body));
+      if (submitted.isEmpty()) {
+         ORDER_REQUESTS.remove(owner, ticket);
+         fallback.ifPresentOrElse(draft -> ChatOrderIntake.accept(owner, draft),
+               () -> owner.sendMessage(Text.literal("【Bot 工单】没听清要在哪儿做，请再说一下地点。"), false));
+         return true;
+      }
+      submitted.orElseThrow().whenComplete((response, error) -> server.execute(() -> {
+         if (!ORDER_REQUESTS.remove(owner, ticket) || server.getPlayerManager().getPlayer(owner.getUuid()) != owner
+               || !owner.isAlive() || owner.getServerWorld() != world || bot.getServerWorld() != world || !bot.isAlive()
+               || server.getPlayerManager().getPlayer(bot.getUuid()) != bot || !Objects.equals(stamp, ordinaryStamp(bot))) return;
+         String proposal = error == null && response.statusCode() == 200 ? content(response, 768) : "";
+         ChatOrderProposal.resolve(text, names, proposal).ifPresentOrElse(draft -> ChatOrderIntake.accept(owner, draft),
+               () -> owner.sendMessage(Text.literal("【Bot 工单】没听清要在哪儿做，请再说一下地点。"), false));
+      }));
+      return true;
    }
 
    private static boolean requestChatOrder(ServerPlayerEntity var0, ServerPlayerEntity var1, String var2) {

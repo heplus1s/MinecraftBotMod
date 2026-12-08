@@ -33,7 +33,7 @@ final class WorkAssignments {
     private record Group(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,ServerWorld world,
                          WorkSites.Pin area,WorkSites.Pin depot,long expires) {}
     private static final class Order {
-        final Group group;
+        Group group;
         int delivered;
         boolean reported;
         Order(Group group) { this.group=group; }
@@ -56,6 +56,7 @@ final class WorkAssignments {
         final Set<BlockPos> blocked=new HashSet<>();
         final Map<UUID,Integer> drops=new HashMap<>();
         final Set<UUID> observedDrops=new HashSet<>();
+        WorkSites.Pin personalArea;
         WorkWalk motion;
         BlockPos walkingTarget;
         Break breaking;
@@ -67,6 +68,7 @@ final class WorkAssignments {
             this.order=order; this.bot=bot; this.stamp=stamp; this.contract=contract; this.original=count(this); this.inventorySeen=original;
         }
         Group group() { return order.group; }
+        WorkSites.Pin area() { return personalArea==null?group().area():personalArea; }
         void record(String fact) {
             this.fact=fact; this.next=group().world().getTime()+10;
             LiveWork.assignmentFact(group().owner(),bot,fact);
@@ -99,32 +101,56 @@ final class WorkAssignments {
         var worker=workers==null?null:workers.get(bot);
         return ProfessionActions.controlsMotion(server,bot) || worker!=null && !worker.resting && !worker.stopped;
     }
-    static String start(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,WorkSites.Pin area,WorkSites.Pin depot) {
+    record StartResult(boolean started,String message) {}
+    static StartResult start(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,WorkSites.Pin area,WorkSites.Pin depot) {
+        return start(code,owner,draft,area,depot,Map.of());
+    }
+    static StartResult start(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,WorkSites.Pin area,WorkSites.Pin depot,Map<UUID,WorkSites.Pin> personalAreas) {
         var server=owner.getServer(); var world=owner.getServerWorld();
         if(!ChatOrderIntake.canAsk(owner,draft) || !area.in(world) || depot!=null && !depot.in(world)
                 || !WorkWalk.loaded(world,area.position()) || depot!=null && !WorkWalk.loaded(world,depot.position()))
-            return "工区、箱子或指派权限不可用，未派工。";
+            return new StartResult(false,"工区、箱子或指派权限不可用，未派工。");
         if(draft.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS) DiamondMinePlan.confirmed(draft);
         var order=new Order(new Group(code,owner,draft,world,area,depot,world.getTime()+48_000));
         var pending=new ArrayList<Worker>();
+        var current=LIVE.getOrDefault(server,Map.of());
         var snapshot=StaffEconomy.read(owner);
         for(var id:draft.workers()) {
             var bot=server.getPlayerManager().getPlayer(id);
             var stamp=SocietyBotsMod.ordinaryStamp(bot);
             if(stamp!=null && bot.getServerWorld()==world) ProfessionActions.yieldRoutine(owner,id);
-            if(stamp==null || bot.getServerWorld()!=world || busy(server,id) || ConstructionWork.busy(server,id) || MilitaryWork.busy(server,id) || LiveWork.busy(server,id) || LiveRedemption.locked(server,id))
-                return "至少一位 Bot 正忙、不在线或不在同一维度，未派工。";
+            var previous=current.get(id);
+            boolean revising=previous!=null && !previous.stopped && previous.group().owner()==owner && previous.group().code().equals(code);
+            var localArea=personalAreas.getOrDefault(id,area);
+            if(stamp==null || bot.getServerWorld()!=world || !localArea.in(world) || !ChatOrderIntake.safeStart(bot,localArea.position()))
+                return new StartResult(false,"Bot 或工区不在同一维度、尚未加载或不适合安全作业，未派工。");
+            if(ProfessionActions.busy(server,id) || previous!=null && !revising && !previous.stopped
+                    || ConstructionWork.busy(server,id) || MilitaryWork.busy(server,id) || LiveWork.busy(server,id) || LiveRedemption.locked(server,id))
+                return new StartResult(false,"至少一位 Bot 正忙、不在线或不在同一维度，未派工。");
             var agreed=snapshot.civilianWork(id);
-            if(agreed==null) return "至少一位 Bot 没有当前有效的工人合同，未派工。";
+            if(agreed==null) return new StartResult(false,"至少一位 Bot 没有当前有效的工人合同，未派工。");
             if(draft.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS && ironSlot(bot)<0
                     && !LiveWork.canCraftPickaxe(bot,Blocks.DIAMOND_ORE.getDefaultState())) {
                 LOG.info("SB_CHAT_WORK blocked=IRON_PICKAXE_REQUIRED bot={}",bot.getUuid());
-                return "需要可用铁镐或更好的镐。请交给 Bot，或给它 3 个铁锭、2 根木棍和附近可用工作台后重新下令；尚未开始挖掘。";
+                return new StartResult(false,"需要可用铁镐或更好的镐。请交给 Bot，或给它 3 个铁锭、2 根木棍和附近可用工作台后重新下令；尚未开始挖掘。");
             }
-            pending.add(new Worker(order,bot,stamp,agreed.contract()));
+            if(revising && previous.group().draft().kind()==draft.kind()
+                    && previous.group().draft().workers().equals(draft.workers())) pending.add(previous);
+            else pending.add(new Worker(order,bot,stamp,agreed.contract()));
         }
         var live=LIVE.computeIfAbsent(server,key->new LinkedHashMap<>());
         pending.forEach(worker->{
+            var previous=live.get(worker.bot.getUuid());
+            if(previous!=null) {
+                previous.stop(); previous.inFlight=false; previous.revision++;
+            }
+            if(previous==worker) {
+                // Keep delivered items, tracked drops and wages; only the route/intent observation changes.
+                worker.order.group=order.group;
+                worker.stopped=false; worker.motion=null; worker.walkingTarget=null; worker.breaking=null;
+                worker.blocked.clear(); worker.stairIndex=0; worker.attempts=0; worker.idle=0; worker.lookWait=0;
+            }
+            worker.personalArea=personalAreas.get(worker.bot.getUuid());
             IndependentAutonomy.playerOrder(worker.bot);
             ResidentBreaks.interrupt(server,worker.bot.getUuid());
             live.put(worker.bot.getUuid(),worker);
@@ -132,7 +158,7 @@ final class WorkAssignments {
                 LOG.info("SB_CHAT_WORK start=BINDING_WORK tool=IRON_PICKAXE_OR_BETTER method=STAIR_STEP origin={} bot={}",area.position(),worker.bot.getUuid());
             worker.record("已接工单 "+code+"，正在查看工具、工区与仓库。");
         });
-        return "工单 "+code+" 已派给 "+pending.size()+" 位 Bot，共用 "+draft.quota()+" 件目标；"+(depot==null?"收获保留在 Bot 背包。":"按实际入库数量统计。");
+        return new StartResult(true,"工单 "+code+" 已派给 "+pending.size()+" 位 Bot，共用 "+draft.quota()+" 件目标；"+(depot==null?"收获保留在 Bot 背包。":"按实际入库数量统计。"));
     }
     static List<String> summaries(ServerPlayerEntity owner) {
         var workers=LIVE.get(owner.getServer());
@@ -160,7 +186,7 @@ final class WorkAssignments {
         workers.values().removeIf(worker -> {
             var group=worker.group();
             if (group.world()!=world || !formerOwner.equals(group.owner().getUuid())
-                    || !WorkSites.touches(group.area(),parcel) && (group.depot()==null || !WorkSites.touches(group.depot(),parcel))) return false;
+                    || !WorkSites.touches(worker.area(),parcel) && (group.depot()==null || !WorkSites.touches(group.depot(),parcel))) return false;
             worker.stop(); // Also invalidates in-flight model callbacks.
             return true;
         });
@@ -254,7 +280,7 @@ final class WorkAssignments {
 
     private static Map<String,Action> menu(Worker w) {
         var options=new LinkedHashMap<String,Action>();
-        var g=w.group(); var depot=g.depot()==null?null:g.depot().position(); var area=g.area();
+        var g=w.group(); var depot=g.depot()==null?null:g.depot().position(); var area=w.area();
         w.cargo=Math.min(w.cargo,Math.max(0,count(w)-w.original));
         if(depot!=null && w.cargo>0 && WorkWalk.loaded(g.world(),depot) && !w.blocked.contains(depot) && LandAuthority.mayWork(w.bot,depot)) {
             if(WorkWalk.reachable(w.bot,depot)) options.put("deposit",new Action("deposit","将本次收获放入已确认箱子",null,-1,List.of()));
@@ -317,11 +343,11 @@ final class WorkAssignments {
     }
     private static BlockPos stairPoint(Worker w,int index) {
         var step=DiamondMinePlan.step(index);
-        return w.group().area().position().add(step.x(),step.y(),step.z());
+        return w.area().position().add(step.x(),step.y(),step.z());
     }
     private static boolean workCovers(Worker w,BlockPos p) {
-        if(w.group().draft().kind()!=ChatWorkOrder.Kind.MINE_DIAMONDS) return w.group().area().covers(p);
-        var area=w.group().area();
+        if(w.group().draft().kind()!=ChatWorkOrder.Kind.MINE_DIAMONDS) return w.area().covers(p);
+        var area=w.area();
         return Math.abs(p.getX()-area.position().getX())<=area.radius()
                 && Math.abs(p.getZ()-area.position().getZ())<=area.radius()
                 && p.getY()<=area.position().getY()+2 && p.getY()>=Math.max(w.group().world().getBottomY()+2,area.position().getY()-192);
@@ -556,7 +582,12 @@ final class WorkAssignments {
                 && other.group().world()==w.group().world() && other.breaking.target.position().equals(p));
     }
     private static boolean mayBreak(Worker w,BlockPos p) {
-        return w.group().world().canPlayerModifyAt(w.bot,p) && LandAuthority.mayWork(w.bot,p);
+        var world=w.group().world();
+        var chunk=world.getChunkManager().getWorldChunk(p.getX()>>4,p.getZ()>>4);
+        return chunk!=null && !VillageSettlements.villagesIn(world,chunk) && WorkWalk.loaded(world,p) && world.canPlayerModifyAt(w.bot,p) && LandAuthority.mayWork(w.bot,p)
+                && LandAuthority.mayPlacePublicRemains(world,w.bot.getUuid(),p) && !BlueprintProjects.reserved(world,p)
+                && VillageSettlements.constructionClear(world,w.bot.getUuid(),p)
+                && VillageSettlements.noForeignConstructionInBand(world,w.bot.getUuid(),p);
     }
     private static boolean visibleFace(ServerWorld world,BlockPos p) {
         for(var direction:Direction.values()) {

@@ -8,9 +8,9 @@ public final class ProfessionOrderText {
     public record Request(String bot,String site,String verb,int quantity,String variant,String destination) {}
     private static final String LABEL="[\\p{L}\\p{N}_-]{1,24}";
     private static final String VARIANT="[\\p{L}\\p{N}_:./-]{1,64}";
-    private static final Pattern NORMAL=Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})\\s*[，,：:]?\\s*(?:请)?(?:去|到|在)\\s*("+LABEL+"?)\\s*(?:给我|帮我)?\\s*(做工|工作|种地|种田|耕作|开垦|播种|收割|钓鱼|剪羊毛|喂养|繁殖|盘点|加工|做账)(?:\\s*([1-9][0-9]?)\\s*次?)?(?:\\s+("+VARIANT+"))?[。！!]?$");
-    private static final Pattern NATURAL_CRAFT=Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})\\s*[，,：:]?\\s*(?:请)?(?:(?:去|到|在)\\s*("+LABEL+"?)\\s*[,，]?\\s*)?(?:帮我|给我)?\\s*(?:做|制作|合成)\\s*(?:([1-9][0-9]?|[一二两三四五六七八九十])\\s*(?:把|件|个|批)\\s*)?("+VARIANT+")[。！!]?$");
-    private static final Pattern TRANSFER=Pattern.compile("^[@＠]([A-Za-z0-9_]{1,16})\\s*[，,：:]?\\s*(?:请)?从\\s*("+LABEL+")\\s*搬运\\s+("+VARIANT+")\\s+([1-9][0-9]?)\\s*件\\s*(?:到|至)\\s*("+LABEL+")[。！!]?$");
+    private static final Pattern NORMAL=Pattern.compile("^[@＠]([\\p{L}\\p{N}_]{1,24})\\s*[，,：:]?\\s*(?:请)?(?:去|到|在)\\s*("+LABEL+"?)\\s*(?:给我|帮我)?\\s*(做工|工作|种地|种田|耕作|开垦|播种|收割|钓鱼|剪羊毛|喂养|繁殖|盘点|加工|做账)(?:\\s*([1-9][0-9]?)\\s*次?)?(?:\\s+("+VARIANT+"))?[。.!！]?$");
+    private static final Pattern NATURAL_CRAFT=Pattern.compile("^[@＠]([\\p{L}\\p{N}_]{1,24})\\s*[，,：:]?\\s*(?:请)?(?:(?:去|到|在)\\s*("+LABEL+"?)\\s*[,，]?\\s*)?(?:帮我|给我)?\\s*(?:做|制作|合成)\\s*(?:([1-9][0-9]?|[一二两三四五六七八九十])\\s*(?:把|件|个|批)\\s*)?("+VARIANT+")[。.!！]?$");
+    private static final Pattern TRANSFER=Pattern.compile("^[@＠]([\\p{L}\\p{N}_]{1,24})\\s*[，,：:]?\\s*(?:请)?从\\s*("+LABEL+")\\s*搬运\\s+("+VARIANT+")\\s+([1-9][0-9]?)\\s*件\\s*(?:到|至)\\s*("+LABEL+")[。.!！]?$");
 
     private ProfessionOrderText() {}
     public static String farmVariant(String verb,String variant) {
@@ -49,7 +49,7 @@ public final class ProfessionOrderText {
 
     public static Optional<Request> read(String message) {
         if(message==null || message.length()>256) return Optional.empty();
-        String text=message.strip();
+        String text=OrderLanguage.normalize(message);
         var t=TRANSFER.matcher(text);
         if(t.matches()) return Optional.of(new Request(t.group(1),t.group(2),"搬运",Integer.parseInt(t.group(4)),t.group(3),t.group(5)));
         var craft=NATURAL_CRAFT.matcher(text);

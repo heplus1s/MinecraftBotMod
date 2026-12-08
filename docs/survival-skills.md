@@ -65,3 +65,43 @@ pending state, next model tick, selected skill/reason and fallback cause; `SB_BR
 records the actual request acceptance. Offline tests cover parsing, trigger timing,
 preemption, scheduler cancellation/priority and unavailable-model fallback. Live
 qwen3 and E-disk Case 5 acceptance remain in the queued validation package.
+
+## Natural gathering orders and follow-ups (pkg4)
+
+Formal Bot chat resolves names from the live directory at either end of a sentence,
+including Chinese names, optional `@`/`＠`, width variants, punctuation, extra spaces
+and polite prefixes. For example, `周禾去挖钻石`, `@周禾，帮我挖点钻石吧！`
+and `帮我挖钻石 周禾` have the same target and intent. Canonical addressed text also
+feeds the existing profession intake. Light-unit chat is handled in its queued package.
+
+A gathering order starts without a location question: read an existing settled home
+if its position passes the live safety checks, otherwise use the Bot's safe current
+position. Nothing creates or persists a home here. Unspecified quantities use the
+bounded 256-item limit; an omitted depot permits keeping real harvest in inventory.
+Explicit quantities and registered depots remain effective. Successful intake sends
+one short Chinese acknowledgement. Missing tools, unsafe terrain or revoked staff
+contracts still block work with an actual reason.
+
+An unaddressed first work turn is held for up to 2400 ticks until the player supplies
+a live name. Named and unambiguous nameless follow-ups share the same owner/worker
+thread and order code for 2400 ticks after the latest change. `周禾 从你脚下挖`,
+`周禾 改去东矿区`, bare named mine/forest labels and nearby loaded coordinates can
+replace the location; another supported work intent can replace the task. Same-kind
+retargets retain delivered counts and tracked real drops, invalidate old callbacks,
+and replace the route. Accepted turns pass through `IndependentAutonomy.playerOrder`
+to interrupt survival/boot planning. A thread or model response grants no authority.
+
+Ambiguous gathering wording uses local `qwen3:4b` through the existing ACTION lane,
+loopback `/api/chat`, queue bounds and eight-second HTTP deadline when enabled.
+Proposals contain only target/intent/site; strict JSON, observed-name and text-grounding
+checks reject invented fields, targets, locations, quoted commands and negations.
+Unavailable, timed-out, busy or invalid responses use the same offline rules. Newer
+accepted player turns invalidate older proposals before they can change an order.
+
+Default starts and every gathering cut check loaded chunks, native villages, land,
+blueprint reservations and construction/machinery surveys. No teleport or chunk
+forcing is added; vanilla breaking, tools and existing inventory consumption execute
+the job. Surveys remain conservative near buildings and machinery, and cannot prove
+the provenance of every historical structure made entirely from natural blocks.
+Validation for this package is offline parser/policy tests plus adapter bytecode
+contracts; live Ollama, terrain and companion-mod acceptance remain in Case 1–5.

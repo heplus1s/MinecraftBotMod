@@ -44,7 +44,8 @@ class ProductEntryPointsTest {
         assertEquals(1,feet.stream().filter(c->c.name.equals("getBlockPos")).count());
         var method=intake.methods.stream().filter(m->m.name.equals("botFeet")).findFirst().orElseThrow();
         assertEquals("(Lnet/minecraft/server/network/ServerPlayerEntity;)Lnet/minecraft/util/math/BlockPos;",method.desc);
-        assertTrue(calls(intake,"handle").stream().anyMatch(c->c.name.equals("botFeet")));
+        assertTrue(calls(intake,"dispatch").stream().anyMatch(c->c.name.equals("botFeet")));
+        assertTrue(calls(intake,"defaultStart").stream().anyMatch(c->c.name.equals("botFeet")));
         assertTrue(calls(intake,"describe").stream().anyMatch(c->c.name.equals("dispatch")));
         assertTrue(calls(intake,"dispatch").stream().anyMatch(c->c.owner.endsWith("/WorkAssignments") && c.name.equals("start")));
         var work=code("WorkAssignments");

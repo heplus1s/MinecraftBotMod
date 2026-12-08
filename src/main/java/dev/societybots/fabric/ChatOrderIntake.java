@@ -1,6 +1,8 @@
 package dev.societybots.fabric;
 
 import dev.societybots.core.ChatWorkOrder;
+import dev.societybots.core.Mentions;
+import dev.societybots.core.OrderLanguage;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.util.*;
@@ -27,7 +29,7 @@ final class ChatOrderIntake {
     private static Pending pending(ServerPlayerEntity owner,String code,Set<UUID> listening) {
         var threads=THREADS.get(owner.getServer());
         if(threads==null) return null;
-        var matches=threads.values().stream().filter(p->p.owner().get()==owner
+        var matches=threads.values().stream().filter(p->p.owner().get()==owner && !p.draft().workers().isEmpty()
                 && owner.getServer().getOverworld().getTime()<p.deadline()
                 && (code==null || code.equals(p.code()))
                 && (listening==null || listening.containsAll(p.draft().workers()))).toList();
@@ -40,132 +42,123 @@ final class ChatOrderIntake {
         }
     }
     private record BlockPosOverride(net.minecraft.util.math.BlockPos position) {}
-    private record Pending(WeakReference<ServerPlayerEntity> owner,String code,ChatWorkOrder.Draft draft,SiteAnchor anchor,long deadline,BlockPosOverride target) {}
+    private record Pending(WeakReference<ServerPlayerEntity> owner,String code,ChatWorkOrder.Draft draft,SiteAnchor anchor,long deadline,BlockPosOverride target,boolean dispatched) {}
 
     static boolean pendingOrder(MinecraftServer server,UUID bot) {
         return THREADS.getOrDefault(server,Map.of()).values().stream().anyMatch(p -> {
             var owner=p.owner().get();
-            return p.draft().workers().contains(bot) && owner!=null && server.getOverworld().getTime()<p.deadline()
+            return !p.dispatched() && p.draft().workers().contains(bot) && owner!=null && server.getOverworld().getTime()<p.deadline()
                     && server.getPlayerManager().getPlayer(owner.getUuid())==owner && canAsk(owner,p.draft());
         });
     }
 
-    static boolean handle(ServerPlayerEntity sender,String text,Map<String,UUID> names) {
+    /** Keep an unaddressed work turn without choosing a worker or acquiring authority. */
+    static boolean rememberUnaddressed(ServerPlayerEntity sender,String text) {
+        var draft=ChatWorkOrder.parseBody(text,List.of());
+        if(draft.isEmpty()) return false;
         var server=sender.getServer();
-        if(server==null || !server.isOnThread() || !sender.isAlive()
-                || server.getPlayerManager().getPlayer(sender.getUuid())!=sender) return false;
-        var follow=FOLLOWUP.matcher(text.strip());
+        var threads=THREADS.computeIfAbsent(server,k->new HashMap<>());
+        prune(server,threads);
+        var order=new Pending(new WeakReference<>(sender),UUID.randomUUID().toString().substring(0,8),draft.orElseThrow(),
+                SiteAnchor.from(sender),server.getOverworld().getTime()+2400,null,false);
+        if(threads.size()>=64 && !threads.containsKey(key(order))) return true;
+        threads.put(key(order),order);
+        reply(sender,"这句是给哪一位？告诉我名字就可以。");
+        return true;
+    }
+    private static void prune(MinecraftServer server,Map<ThreadKey,Pending> threads) {
         long now=server.getOverworld().getTime();
-        var pendingThreads=THREADS.get(server);
-        var pending=pending(sender,null,null);
-        var coords=POSITION.matcher(text.strip());
-        if(coords.matches() && pending!=null && pending.owner().get()==sender && now<pending.deadline()
-                && (pending.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS || pending.draft().kind()==ChatWorkOrder.Kind.COLLECT_WOOD)
-                && (pending.draft().missing().orElse(null)==ChatWorkOrder.Draft.Missing.AREA || pending.draft().missing().isEmpty())) {
-            var p=new net.minecraft.util.math.BlockPos(Integer.parseInt(coords.group(1)),Integer.parseInt(coords.group(2)),Integer.parseInt(coords.group(3)));
-            var d=pending.draft();
-            var anchor=pending.anchor();
-            var world=sender.getServerWorld();
-            var origin=new net.minecraft.util.math.BlockPos(anchor.x(),anchor.y(),anchor.z());
-            if(!anchor.dimension().equals(world.getRegistryKey().getValue().toString()) || p.getSquaredDistance(origin)>4096
-                    || p.getY()<world.getBottomY() || p.getY()>=world.getTopY() || !WorkWalk.loaded(world,p)) {
-                reply(sender,"这个坐标太远、不在原维度或尚未加载。请给我附近的地点。"); return true;
-            }
-            var next=new ChatWorkOrder.Draft(d.workers(),d.kind(),COORD_LABEL,d.quota(),d.warehouse(),d.siteKind(),d.bearing(),d.asManyAsPossible());
-            var updated=new Pending(pending.owner(),pending.code(),next,anchor,pending.deadline(),new BlockPosOverride(p));
-            pendingThreads.put(key(updated),updated);
-            describe(sender,updated);
-            return true;
-        }
-        if(follow.matches()) {
-            var threads=THREADS.get(server);
-            var prior=pending(sender,follow.group(2),null);
-            if("取消工单".equals(follow.group(1)) && (WorkAssignments.cancel(sender,follow.group(2)) || MilitaryWork.cancel(sender,follow.group(2)))) {
-                reply(sender,"已停止这份正在执行的工单。"); return true;
-            }
-            if(prior==null || prior.owner().get()!=sender || now>=prior.deadline() || !prior.code().equals(follow.group(2))) {
-                reply(sender,"没有匹配或未过期的工单。"); return true;
-            }
-            if("取消工单".equals(follow.group(1))) {
-                threads.remove(key(prior));
-                reply(sender,"已取消，未派工。");
-                return true;
-            }
-            if(!canAsk(sender,prior.draft())) {
-                threads.remove(key(prior));
-                reply(sender,"人员或指挥权限已变化，未派工。"); return true;
-            }
-            if("确认工单".equals(follow.group(1))) {
-                if(prior.draft().missing().isPresent()) reply(sender,question(prior));
-                else dispatch(sender,prior,threads);
-                return true;
-            }
-            var next=prior.draft().supplement(follow.group(3));
-            if(next.isEmpty()) {
-                reply(sender,"这项还没说清。"+question(prior));
-                return true;
-            }
-            var target=prior.target();
-            if(next.orElseThrow().location()==ChatWorkOrder.Location.BOT_FEET && prior.draft().location()!=ChatWorkOrder.Location.BOT_FEET) {
-                if(prior.draft().workers().size()!=1) { reply(sender,"从脚下开始需要点名一位 Bot，请重新下令。"); return true; }
-                var bot=server.getPlayerManager().getPlayer(prior.draft().workers().get(0));
-                if(bot==null || bot.getServerWorld()!=sender.getServerWorld() || !bot.isAlive()
-                        || !WorkWalk.loaded(bot.getServerWorld(),bot.getBlockPos())
-                        || !bot.getServerWorld().canPlayerModifyAt(bot,bot.getBlockPos())
-                        || !LandAuthority.mayWork(bot,bot.getBlockPos())) {
-                    reply(sender,"Bot 脚下不在同一维度、尚未加载或没有作业权限，未派工。"); return true;
-                }
-                target=new BlockPosOverride(botFeet(bot));
-                LOG.info("SB_CHAT_WORK location=BOT_FEET owner={} bot={} origin={}",sender.getUuid(),bot.getUuid(),target.position());
-            }
-            var updated=new Pending(new WeakReference<>(sender),prior.code(),next.orElseThrow(),prior.anchor(),prior.deadline(),target);
-            threads.put(key(updated),updated);
-            describe(sender,updated);
-            return true;
-        }
-        var parsed=ChatWorkOrder.parse(text,names);
-        if(parsed.isEmpty()) return false;
-        var draft=parsed.orElseThrow();
-        LOG.info("SB_CHAT_WORK recognized={} as_many={} quota={} owner={} workers={}",draft.kind(),draft.asManyAsPossible(),draft.quota(),sender.getUuid(),draft.workers());
-        if(!canAsk(sender,draft)) { reply(sender,"点名的 Bot 不在你可指派的名单里，或不是现任军官。未派工。"); return true; }
-        var newOrder=new Pending(new WeakReference<>(sender),UUID.randomUUID().toString().substring(0,8),draft,SiteAnchor.from(sender),now+2400,null);
-        var threads=THREADS.computeIfAbsent(server,key->new HashMap<>());
         threads.values().removeIf(p->{
             var holder=p.owner().get();
             return now>=p.deadline() || holder==null || server.getPlayerManager().getPlayer(holder.getUuid())!=holder;
         });
-        threads.remove(key(newOrder)); // Replace only this owner–worker thread; never inherit old answers.
-        if(threads.size()>=64) { reply(sender,"等待处理的工单太多，请过一会重试。"); return true; }
-        threads.put(key(newOrder),newOrder);
-        draft.workers().forEach(id -> IndependentAutonomy.playerOrder(server.getPlayerManager().getPlayer(id)));
-        describe(sender,newOrder);
+    }
+    static boolean handle(ServerPlayerEntity sender,String text,Map<String,UUID> names) {
+        var server=sender.getServer();
+        if(server==null || !server.isOnThread() || !sender.isAlive()
+                || server.getPlayerManager().getPlayer(sender.getUuid())!=sender) return false;
+        var threads=THREADS.computeIfAbsent(server,k->new HashMap<>());
+        prune(server,threads);
+        var address=Mentions.address(text,names.keySet());
+        var workers=address.names().stream().map(names::get).distinct().toList();
+        var follow=FOLLOWUP.matcher(OrderLanguage.normalize(text));
+        var prior=follow.matches()?pending(sender,follow.group(2),null):
+                workers.isEmpty()?pending(sender,null,null):pending(sender,null,Set.copyOf(workers));
+        var unbound=threads.get(new ThreadKey(sender.getUuid(),List.of()));
+        if(!follow.matches() && !workers.isEmpty() && unbound!=null && (prior==null || unbound.deadline()>prior.deadline())) prior=unbound;
+        String value=workers.isEmpty()?OrderLanguage.body(text):address.body();
+        if(follow.matches()) value=follow.group(3);
+        if(follow.matches() && "取消工单".equals(follow.group(1))) {
+            boolean stopped=WorkAssignments.cancel(sender,follow.group(2)) || MilitaryWork.cancel(sender,follow.group(2));
+            if(prior!=null) threads.remove(key(prior));
+            reply(sender,stopped?"好，停下了。":prior!=null?"已取消，未派工。":"没有匹配的工单。");
+            return true;
+        }
+        if(follow.matches() && prior==null) { reply(sender,"没有匹配或未过期的工单。"); return true; }
+        if(follow.matches() && "确认工单".equals(follow.group(1))) {
+            if(!canAsk(sender,prior.draft())) { reply(sender,"人员或指挥权限已变化，未派工。"); return true; }
+            if(prior.dispatched()) { reply(sender,"这份工单已在执行。"); return true; }
+            preempt(sender,prior.draft()); describe(sender,prior); return true;
+        }
+        if(prior!=null && (workers.isEmpty() || workers.equals(prior.draft().workers()) || prior.draft().workers().isEmpty())) {
+            var bound=prior.draft().workers().isEmpty()?ChatWorkOrder.forWorkers(prior.draft(),workers):prior.draft();
+            var revised=value!=null && value.isBlank() && !workers.isEmpty() && prior.draft().workers().isEmpty()
+                    ?Optional.of(bound):ChatWorkOrder.revise(bound,value);
+            var coords=POSITION.matcher(value==null?"":value);
+            BlockPosOverride target=null;
+            if(coords.matches() && ChatWorkOrder.gathering(bound)) {
+                var point=new net.minecraft.util.math.BlockPos(Integer.parseInt(coords.group(1)),Integer.parseInt(coords.group(2)),Integer.parseInt(coords.group(3)));
+                var anchor=prior.anchor(); var world=sender.getServerWorld();
+                var origin=new net.minecraft.util.math.BlockPos(anchor.x(),anchor.y(),anchor.z());
+                if(!anchor.dimension().equals(world.getRegistryKey().getValue().toString()) || point.getSquaredDistance(origin)>4096
+                        || point.getY()<world.getBottomY() || point.getY()>=world.getTopY() || !WorkWalk.loaded(world,point)) {
+                    reply(sender,"这个坐标太远、不在原维度或尚未加载。请给我附近的地点。"); return true;
+                }
+                revised=Optional.of(new ChatWorkOrder.Draft(bound.workers(),bound.kind(),COORD_LABEL,bound.quota(),bound.warehouse(),bound.siteKind(),null,bound.asManyAsPossible()));
+                target=new BlockPosOverride(point);
+            }
+            if(revised.isPresent() && !bound.workers().isEmpty()) {
+                if(!canAsk(sender,revised.orElseThrow())) { reply(sender,"点名的 Bot 不在你可指派的名单里，未派工。"); return true; }
+                var updated=new Pending(new WeakReference<>(sender),prior.code(),revised.orElseThrow(),prior.anchor(),
+                        server.getOverworld().getTime()+2400,target,prior.dispatched());
+                threads.remove(key(prior)); threads.put(key(updated),updated);
+                preempt(sender,updated.draft()); describe(sender,updated); return true;
+            }
+        }
+        var parsed=ChatWorkOrder.parse(text,names);
+        if(parsed.isEmpty()) return SocietyBotsMod.requestGatherOrder(sender,text,names);
+        return accept(sender,parsed.orElseThrow());
+    }
+    /** Model proposals enter the same owner/staff checks and preemption path as offline rules. */
+    static boolean accept(ServerPlayerEntity sender,ChatWorkOrder.Draft draft) {
+        if(stage(sender,draft)) describe(sender,THREADS.get(sender.getServer()).get(new ThreadKey(sender.getUuid(),draft.workers())));
         return true;
     }
+    /** Hold a grounded fallback while extraction is in flight, so a named correction can replace it. */
+    static boolean stage(ServerPlayerEntity sender,ChatWorkOrder.Draft draft) {
+        if(!canAsk(sender,draft)) { reply(sender,"点名的 Bot 不在你可指派的名单里，或不是现任军官。未派工。"); return false; }
+        var server=sender.getServer();
+        var threads=THREADS.computeIfAbsent(server,k->new HashMap<>()); prune(server,threads);
+        var prior=threads.get(new ThreadKey(sender.getUuid(),draft.workers()));
+        var order=new Pending(new WeakReference<>(sender),prior==null?UUID.randomUUID().toString().substring(0,8):prior.code(),draft,
+                SiteAnchor.from(sender),server.getOverworld().getTime()+2400,null,prior!=null && prior.dispatched());
+        if(threads.size()>=64 && prior==null) { reply(sender,"等待处理的工单太多，请过一会重试。"); return false; }
+        // One thread per owner/worker set; a correction retains the live order code.
+        threads.put(key(order),order);
+        preempt(sender,draft); return true;
+    }
+    private static void preempt(ServerPlayerEntity sender,ChatWorkOrder.Draft draft) {
+        draft.workers().forEach(id -> IndependentAutonomy.playerOrder(sender.getServer().getPlayerManager().getPlayer(id)));
+    }
 
-    /** Recognize a nameless follow-up only when a matching question is outstanding. */
+    /** Named turns are resolved by handle; nameless turns need exactly one listening thread. */
     static Optional<String> contextualReply(ServerPlayerEntity owner,String text,Set<UUID> listening,long now) {
         var prior=pending(owner,null,listening);
-        if(prior==null || prior.owner().get()!=owner || now>=prior.deadline()
-                || !listening.containsAll(prior.draft().workers())) return Optional.empty();
-        String value=text.strip().replaceFirst("[。！!]$","");
-        if(value.equals("取消工单") || value.equals("取消这个任务"))
-            return Optional.of("取消工单 "+prior.code());
-        var field=prior.draft().missing().orElse(null);
-        if(field==null) return Set.of("确认","确认工单","确认这个任务").contains(value)
-                ?Optional.of("确认工单 "+prior.code()):Optional.empty();
-        value=switch(field) {
-            case QUANTITY -> value.equals("尽可能多")?value:value.matches("(?:一共|总共|就|采|挖)?[1-9][0-9]{0,2}[颗根](?:就够|就行)?")
-                    ?value.replaceFirst("^(一共|总共|就|采|挖)","").replaceFirst("(就够|就行)$",""):null;
-            case BEARING -> value.matches("(?:往|向|就|朝)?(东北|东南|西南|西北|东|南|西|北)(?:方向)?")
-                    ?value.replaceFirst("^(往|向|就|朝)",""):null;
-            case AREA -> ChatWorkOrder.underFoot(value)?value:value.matches("(?:去|就是|就在|就)?[\\p{L}\\p{N}_-]{1,20}(?:林地|矿区)")
-                    ?value.replaceFirst("^(去|就是|就在|就)",""):null;
-            case WAREHOUSE -> value.matches("(?:放进|放到|送到|交到|放|送)[\\p{L}\\p{N}_-]{1,24}")
-                    ?value.replaceFirst("^(放进|放到|送到|交到|放|送)",""):null;
-            case MARKER -> value.matches("(?:目标是|标记是)[\\p{L}\\p{N}_-]{1,24}")
-                    ?value.replaceFirst("^(目标是|标记是)",""):null;
-        };
-        return value!=null && prior.draft().supplement(value).isPresent()
+        if(prior==null || now>=prior.deadline() || prior.draft().workers().isEmpty()) return Optional.empty();
+        String value=OrderLanguage.body(text);
+        if(value.equals("取消工单") || value.equals("取消这个任务")) return Optional.of("取消工单 "+prior.code());
+        if(Set.of("确认","确认工单","确认这个任务").contains(value)) return Optional.of("确认工单 "+prior.code());
+        return ChatWorkOrder.revise(prior.draft(),value).isPresent() || POSITION.matcher(value).matches()
                 ?Optional.of("补充工单 "+prior.code()+" "+value):Optional.empty();
     }
     static Set<UUID> contextualWorkers(ServerPlayerEntity payer,String followup) {
@@ -176,7 +169,7 @@ final class ChatOrderIntake {
 
     static boolean canAsk(ServerPlayerEntity sender,ChatWorkOrder.Draft order) {
         var snapshot=StaffEconomy.read(sender);
-        if(!snapshot.ready()) return false;
+        if(order.workers().isEmpty() || !snapshot.ready()) return false;
         var server=sender.getServer();
         if(order.workers().stream().anyMatch(id->!SocietyBotsMod.isRegisteredOrdinary(server.getPlayerManager().getPlayer(id)))) return false;
         if(order.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS || order.kind()==ChatWorkOrder.Kind.COLLECT_WOOD) {
@@ -201,7 +194,7 @@ final class ChatOrderIntake {
     }
 
     private static void describe(ServerPlayerEntity sender,Pending order) {
-        if(order.draft().missing().isEmpty()) {
+        if(ChatWorkOrder.gathering(order.draft()) || order.draft().missing().isEmpty()) {
             var threads=THREADS.get(sender.getServer());
             if(threads!=null) dispatch(sender,order,threads);
             return;
@@ -211,7 +204,7 @@ final class ChatOrderIntake {
             reply(sender,(order.draft().asManyAsPossible()?"尽可能多按安全上限 256 颗执行。":"")+question(order)); return; }
     }
     private static void dispatch(ServerPlayerEntity owner,Pending order,Map<ThreadKey,Pending> threads) {
-        var draft=order.draft();
+        var draft=ChatWorkOrder.readyToStart(order.draft());
         try {
             if(draft.kind()==ChatWorkOrder.Kind.SCOUT || draft.kind()==ChatWorkOrder.Kind.CLEAR) {
                 var kind=draft.siteKind()==ChatWorkOrder.SiteKind.OUTPOST?WorkSites.Kind.OUTPOST:WorkSites.Kind.HOSTILE_SITE;
@@ -227,6 +220,26 @@ final class ChatOrderIntake {
                 if(pin==null) { reply(owner,"没有匹配的同类游戏据点标记；请先登记。"); return; }
                 reply(owner,MilitaryWork.start(owner,draft,pin,marker,order.code()));
                 threads.remove(key(order),order);
+                return;
+            }
+            if(draft.location()==ChatWorkOrder.Location.BOT_FEET && order.target()==null) {
+                var personalAreas=new LinkedHashMap<UUID,WorkSites.Pin>();
+                for(var id:draft.workers()) {
+                    var bot=owner.getServer().getPlayerManager().getPlayer(id);
+                    var point=order.draft().areaOrMarker()==null?defaultStart(bot):safeStart(bot,bot.getBlockPos())?botFeet(bot):null;
+                    if(point==null || bot.getServerWorld()!=owner.getServerWorld()) {
+                        reply(owner,"我这边暂时没有安全可作业的起点，未派工。"); return;
+                    }
+                    var area=new WorkSites.Pin(WorkSites.Kind.AREA,bot.getServerWorld().getRegistryKey().getValue().toString(),point,8);
+                    personalAreas.put(id,area);
+                }
+                var depot=draft.warehouse()==null?null:WorkSites.get(owner,WorkSites.Kind.DEPOT,draft.warehouse());
+                if(draft.warehouse()!=null && depot==null) { reply(owner,"我找不到那个交货箱，请指定已登记的仓库。"); return; }
+                var result=WorkAssignments.start(order.code(),owner,draft,personalAreas.values().iterator().next(),depot,personalAreas);
+                if(result.started()) {
+                    markDispatched(order,draft,threads);
+                    reply(owner,ChatWorkOrder.startAcknowledgement(draft.kind(),true,order.dispatched()));
+                } else reply(owner,result.message());
                 return;
             }
             var area=WorkSites.get(owner,WorkSites.Kind.AREA,draft.areaOrMarker());
@@ -248,15 +261,35 @@ final class ChatOrderIntake {
                 depot=WorkSites.all(owner,WorkSites.Kind.DEPOT).values().stream()
                         .filter(p->p.in(world) && WorkWalk.loaded(world,p.position()))
                         .findFirst().orElse(null);
-                if(depot==null) reply(owner,"未指定已登记仓库，收获保留在 Bot 自己的背包；背包满或路线不安全时停止。尽可能多按安全上限 256 颗执行。");
+
             }
             LOG.info("SB_CHAT_WORK confirmed={} code={} origin={} quota={} storage={}",draft.kind(),order.code(),area.position(),draft.quota(),depot==null?"INVENTORY":"DEPOT");
             if(draft.location()!=ChatWorkOrder.Location.BOT_FEET && draft.bearing()!=null && !pointsToward(order.anchor(),area,draft.bearing())) {
                 reply(owner,"该工区不在你下令时位置对应的方向；请取消并改用正确的工区或方向。"); return;
             }
-            reply(owner,WorkAssignments.start(order.code(),owner,draft,area,depot));
-            threads.remove(key(order),order);
+            var result=WorkAssignments.start(order.code(),owner,draft,area,depot);
+            if(result.started()) {
+                markDispatched(order,draft,threads);
+                reply(owner,ChatWorkOrder.startAcknowledgement(draft.kind(),false,order.dispatched()));
+            } else reply(owner,result.message());
         } catch(IOException | IllegalArgumentException invalid) { reply(owner,"工区账本不可用，未派工。"); }
+    }
+    private static void markDispatched(Pending order,ChatWorkOrder.Draft draft,Map<ThreadKey,Pending> threads) {
+        threads.put(key(order),new Pending(order.owner(),order.code(),draft,order.anchor(),order.deadline(),order.target(),true));
+    }
+    /** Read a settled home only; this package does not choose, construct or persist one. */
+    static net.minecraft.util.math.BlockPos defaultStart(ServerPlayerEntity bot) {
+        if(bot==null || !bot.isAlive()) return null;
+        var home=VillageSettlements.settledHome(bot.getServerWorld(),bot.getUuid());
+        return ChatWorkOrder.defaultStart(home,botFeet(bot),point->safeStart(bot,point)).orElse(null);
+    }
+    static boolean safeStart(ServerPlayerEntity bot,net.minecraft.util.math.BlockPos point) {
+        var world=bot.getServerWorld();
+        var chunk=world.getChunkManager().getWorldChunk(point.getX()>>4,point.getZ()>>4);
+        return chunk!=null && !VillageSettlements.villagesIn(world,chunk) && WorkWalk.loaded(world,point) && WalkTerrain.standable(world,point) && LandAuthority.mayTraverse(bot,point)
+                && world.canPlayerModifyAt(bot,point) && LandAuthority.mayPlacePublicRemains(world,bot.getUuid(),point)
+                && !BlueprintProjects.reserved(world,point) && VillageSettlements.constructionClear(world,bot.getUuid(),point)
+                && VillageSettlements.noForeignConstructionInBand(world,bot.getUuid(),point);
     }
     private static long groundDistance(SiteAnchor a,WorkSites.Pin pin) {
         long x=(long)pin.position().getX()-a.x(), z=(long)pin.position().getZ()-a.z();
