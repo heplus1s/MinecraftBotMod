@@ -24,6 +24,69 @@ public final class LightWork {
 
     private LightWork() {}
 
+    /** Chat work never treats permission to traverse as permission to harvest a claim or a village. */
+    public static boolean safeNatural(ServerWorld world,java.util.UUID worker,java.util.UUID owner,BlockPos p) {
+        if(owner==null || !WorkWalk.loaded(world,p) || !LandAuthority.mayActAutonomously(world,worker,p)
+                || !LandAuthority.mayPlacePublicRemains(world,owner,p) || BlueprintProjects.reserved(world,p)) return false;
+        var chunk=world.getChunkManager().getWorldChunk(p.getX()>>4,p.getZ()>>4);
+        return chunk!=null && !VillageSettlements.villagesIn(world,chunk)
+                && VillageSettlements.constructionClear(world,worker,p)
+                && VillageSettlements.noForeignConstructionInBand(world,worker,p)
+                && !ResidentHomeBases.get(world.getServer()).occupied(worker,world.getRegistryKey().getValue().toString(),p);
+    }
+
+    public static boolean naturalTarget(ServerWorld world,java.util.UUID worker,java.util.UUID owner,BlockPos p,boolean chop) {
+        if(!safeNatural(world,worker,owner,p)) return false;
+        var state=world.getBlockState(p);
+        if(state.hasBlockEntity() || !state.getFluidState().isEmpty()) return false;
+        if(!chop) return state.isOf(Blocks.SWEET_BERRY_BUSH) && state.get(net.minecraft.block.SweetBerryBushBlock.AGE)==3;
+        if(!state.isIn(net.minecraft.registry.tag.BlockTags.LOGS)) return false;
+        // Require a short rooted, leafy tree. Never leave inaccessible upper logs floating.
+        BlockPos root=p;
+        for(int i=0;i<6;i++) {
+            if(!WorkWalk.loaded(world,root.down())) return false;
+            if(!world.getBlockState(root.down()).isIn(net.minecraft.registry.tag.BlockTags.LOGS)) break;
+            root=root.down();
+        }
+        if(!world.getBlockState(root.down()).isIn(net.minecraft.registry.tag.BlockTags.DIRT)) return false;
+        if(p.getY()-root.getY()>4) return false;
+        if(!WorkWalk.loaded(world,p.up()) || world.getBlockState(p.up()).isIn(net.minecraft.registry.tag.BlockTags.LOGS)) return false;
+        for(BlockPos leaf:BlockPos.iterate(p.add(-2,0,-2),new BlockPos(p.getX()+2,root.getY()+7,p.getZ()+2))) {
+            if(!WorkWalk.loaded(world,leaf)) continue;
+            var leaves=world.getBlockState(leaf);
+            if(leaves.getBlock() instanceof net.minecraft.block.LeavesBlock
+                    && !leaves.get(net.minecraft.block.LeavesBlock.PERSISTENT)) return true;
+        }
+        return false;
+    }
+
+    public static BlockPos naturalApproach(ServerWorld world,BlockPos p,boolean chop) {
+        if(!chop) return p;
+        BlockPos root=p;
+        for(int i=0;i<6 && WorkWalk.loaded(world,root.down())
+                && world.getBlockState(root.down()).isIn(net.minecraft.registry.tag.BlockTags.LOGS);i++) root=root.down();
+        return root;
+    }
+
+    public static List<ItemStack> harvestNatural(ServerWorld world,java.util.UUID worker,java.util.UUID owner,
+                                                BlockPos p,boolean chop,Predicate<List<ItemStack>> canCarry) {
+        if(!world.getServer().isOnThread() || !naturalTarget(world,worker,owner,p,chop)
+                || !world.getGameRules().getBoolean(GameRules.DO_TILE_DROPS)) return List.of();
+        var before=world.getBlockState(p);
+        var loot=Block.getDroppedStacks(before,world,p,null).stream().filter(s->!s.isEmpty()).map(ItemStack::copy).toList();
+        if(loot.isEmpty() || !canCarry.test(loot) || !naturalTarget(world,worker,owner,p,chop)
+                || world.getBlockState(p)!=before) return List.of();
+        return world.breakBlock(p,false)?loot:List.of();
+    }
+
+    /** Explicit farm/haul points may touch only owned containers/plots outside native villages. */
+    public static boolean ownerWorksite(ServerWorld world,java.util.UUID owner,BlockPos p) {
+        if(!WorkWalk.loaded(world,p) || !LandAuthority.ownsTitle(world,owner,p)
+                || !LandAuthority.mayDoExplicitWork(world,owner,p) || BlueprintProjects.reserved(world,p)) return false;
+        var chunk=world.getChunkManager().getWorldChunk(p.getX()>>4,p.getZ()>>4);
+        return chunk!=null && !VillageSettlements.villagesIn(world,chunk);
+    }
+
     private static boolean allowed(ServerWorld world, BlockPos pos, Predicate<BlockPos> permit) {
         if (world == null || pos == null || permit == null || !world.getServer().isOnThread()
                 || !WorkWalk.loaded(world, pos)) return false;

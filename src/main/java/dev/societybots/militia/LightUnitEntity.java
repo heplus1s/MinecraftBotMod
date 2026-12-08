@@ -72,6 +72,11 @@ public final class LightUnitEntity extends VillagerEntity {
    private long truceUntil;
    private long nextStrike;
    private WorkerWork.Kind kind = WorkerWork.Kind.IDLE;
+   private final dev.societybots.core.LightTaskOrders.State ownerTasks = new dev.societybots.core.LightTaskOrders.State();
+   private UUID taskOwner;
+   private BlockPos taskAnchor;
+   private BlockPos naturalGoal;
+   private int nextNaturalScan;
    private BlockPos camp;
    private BlockPos source;
    private BlockPos target;
@@ -257,6 +262,7 @@ public final class LightUnitEntity extends VillagerEntity {
          this.haulOrderer = null;
          this.campaign = var2;
          this.kind = WorkerWork.Kind.IDLE;
+         this.clearOwnerTask();
          this.camp = null;
          this.source = null;
          this.target = null;
@@ -577,6 +583,11 @@ public final class LightUnitEntity extends VillagerEntity {
                   LightUnitArcade.cancel(this);
                   this.warStop();
                   this.state = WorkerWork.State.WORKING;
+                  return;
+               }
+
+               if (this.ownerTasks.active() != null && this.ownerTaskStep(var5, var7)) {
+                  LightUnitArcade.cancel(this);
                   return;
                }
 
@@ -1096,6 +1107,7 @@ public final class LightUnitEntity extends VillagerEntity {
       boolean lostDestination = this.target != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.target, this.territoryBindingEpoch);
       boolean lostCamp = this.camp != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.camp, this.territoryBindingEpoch);
       if (lostSource || lostDestination || lostCamp) {
+         this.clearOwnerTask();
          this.source = null;
          this.target = null;
          this.camp = null;
@@ -1110,10 +1122,11 @@ public final class LightUnitEntity extends VillagerEntity {
    private void step(ServerWorld var1, UUID var2) {
       Predicate<BlockPos> var3 = point -> WorkerLand.permits(var1, this.unitId(), point)
             && (var2 == null || !TerritoryTransferCleanup.fenced(var1, var2, point));
-      UUID var4 = this.kind == WorkerWork.Kind.HAUL && var2 != null && var2.equals(this.haulOrderer) ? this.haulOrderer : null;
+      UUID var4 = (this.kind == WorkerWork.Kind.HAUL || this.ownerTasks.active() != null) && var2 != null && var2.equals(this.haulOrderer) ? this.haulOrderer : null;
       Predicate<BlockPos> var5 = point -> (var2 == null
                || !TerritoryTransferCleanup.invalidatedBinding(var1, var2, point, this.territoryBindingEpoch))
-               && (var4 == null ? var3.test(point) : this.haulPermit(var1, var4, point));
+               && (var4 == null ? var3.test(point) : this.haulPermit(var1, var4, point))
+               && (this.ownerTasks.active() == null || LightWork.ownerWorksite(var1, var2, point));
       this.resting = WorkerWork.needsRecovery(this.getHealth(), this.getMaxHealth(), this.resting);
       if (this.kind == WorkerWork.Kind.IDLE) {
          if (!this.resting && (this.state == WorkerWork.State.HURT || this.state == WorkerWork.State.WORKING
@@ -1359,6 +1372,7 @@ public final class LightUnitEntity extends VillagerEntity {
       this.fetchSeed = false;
       this.seedPreparation.clear();
       this.kind = WorkerWork.Kind.IDLE;
+      this.clearOwnerTask();
       this.idleSupplyFailed = true;
       this.camp = this.getBlockPos().toImmutable();
       this.standbyApproached = false;
@@ -1488,7 +1502,7 @@ public final class LightUnitEntity extends VillagerEntity {
       var unit = LightUnitEconomy.unit(world.getServer(), this.unitId());
       UUID owner = unit == null ? null : unit.owner();
       if (owner != null && TerritoryTransferCleanup.fenced(world, owner, pos)) return false;
-      return this.kind == WorkerWork.Kind.HAUL && owner != null && owner.equals(this.haulOrderer)
+      return (this.kind == WorkerWork.Kind.HAUL || this.ownerTasks.active() != null) && owner != null && owner.equals(this.haulOrderer)
          ? this.haulPermit(world, owner, pos) : LandAuthority.mayTraverseLight(world, this.unitId(), pos);
    }
 
@@ -1649,6 +1663,156 @@ public final class LightUnitEntity extends VillagerEntity {
       return new Path(nodes, new BlockPos(end.x, end.y, end.z), true);
    }
 
+   public long beginTaskUtterance() { return this.ownerTasks.beginUtterance(); }
+   public long taskRevision() { return this.ownerTasks.revision(); }
+
+   private void clearOwnerTask() {
+      this.ownerTasks.cancel();
+      this.taskOwner = null;
+      this.taskAnchor = null;
+      this.naturalGoal = null;
+      this.nextNaturalScan = 0;
+   }
+
+   boolean assignOwnerTask(ServerPlayerEntity owner, dev.societybots.core.LightTaskOrders.Task task,
+                           BlockPos from, BlockPos to) {
+      ServerWorld world = owner.getServerWorld();
+      var unit = LightUnitEconomy.unit(world.getServer(), this.unitId());
+      if (!world.getServer().isOnThread() || this.getWorld() != world || !this.isAlive()
+            || !LightEmployeeControl.taskAuthorized(unit, owner.getUuid())
+            || BlueprintProjects.crewAssigned(world, this.unitId())
+            || QuickWarOrders.controlsLight(world, this.unitId()) || WarSkirmishes.controlsLight(world, this.unitId())) return false;
+      if (task == dev.societybots.core.LightTaskOrders.Task.FARM || task == dev.societybots.core.LightTaskOrders.Task.HAUL) {
+         if (from == null) from = this.source;
+         if (to == null) to = this.target;
+         if (task == dev.societybots.core.LightTaskOrders.Task.FARM) {
+            if (from != null && (!WorkerLand.loaded(world,from)
+                  || !world.getBlockState(from).isOf(Blocks.FARMLAND)
+                     && (!WorkerLand.loaded(world,from.down()) || !world.getBlockState(from.down()).isOf(Blocks.FARMLAND)))) from=null;
+            if (from == null) for (BlockPos p : BlockPos.iterate(owner.getBlockPos().add(-4,-2,-4), owner.getBlockPos().add(4,1,4))) {
+               if (LightWork.ownerWorksite(world, owner.getUuid(), p) && world.getBlockState(p).isOf(Blocks.FARMLAND)) { from=p.toImmutable(); break; }
+            }
+            if (to == null) for (BlockPos p : BlockPos.iterate(this.getBlockPos().add(-8,-2,-8), this.getBlockPos().add(8,2,8))) {
+               if (LightWork.ownerWorksite(world, owner.getUuid(), p)
+                     && LightWork.containerAvailable(world,p,point->LightWork.ownerWorksite(world,owner.getUuid(),point))) { to=p.toImmutable(); break; }
+            }
+         }
+         if (from == null || to == null || from.equals(to) || !from.isWithinDistance(this.getPos(),20)
+               || !to.isWithinDistance(this.getPos(),20) || !from.isWithinDistance(to,20)
+               || !LightWork.ownerWorksite(world,owner.getUuid(),from) || !LightWork.ownerWorksite(world,owner.getUuid(),to)
+               || !LightWork.containerAvailable(world,to,point->LightWork.ownerWorksite(world,owner.getUuid(),point))
+               || task == dev.societybots.core.LightTaskOrders.Task.HAUL
+                  && !LightWork.containerAvailable(world,from,point->LightWork.ownerWorksite(world,owner.getUuid(),point))) return false;
+      }
+      this.refreshContract(unit);
+      if (task == dev.societybots.core.LightTaskOrders.Task.HAUL && !this.carrying && !this.getMainHandStack().isEmpty()) {
+         ItemStack held=this.getMainHandStack();
+         var remainder=this.supplies.addStack(held.copy());
+         this.equipStack(EquipmentSlot.MAINHAND,remainder);
+         if(!remainder.isEmpty()) return false;
+      }
+      this.clearOwnerTask();
+      this.ownerTasks.assign(task);
+      this.taskOwner=owner.getUuid();
+      this.taskAnchor=(task == dev.societybots.core.LightTaskOrders.Task.RALLY || task == dev.societybots.core.LightTaskOrders.Task.FOLLOW
+            ? owner.getBlockPos() : this.getBlockPos()).toImmutable();
+      this.kind=switch(task) { case FARM -> WorkerWork.Kind.FARM; case HAUL -> WorkerWork.Kind.HAUL; default -> WorkerWork.Kind.IDLE; };
+      this.source=from;
+      this.target=to;
+      this.haulOrderer=owner.getUuid();
+      this.territoryBindingEpoch=TerritoryTransferCleanup.bindingEpoch(world);
+      this.cell=0;
+      this.fetchSeed=false;
+      this.seedPreparation.clear();
+      this.idleSupplyFailed=false;
+      this.stopWalking();
+      this.state=task==dev.societybots.core.LightTaskOrders.Task.STOP?WorkerWork.State.IDLE:WorkerWork.State.WORKING;
+      if (this.kind == WorkerWork.Kind.FARM) this.seedPreparation.begin(world.getTime());
+      this.repaint();
+      return true;
+   }
+
+   /** Bounded deterministic execution; deliberately contains no model hook. */
+   private boolean ownerTaskStep(ServerWorld world, LightUnitLedger.Unit unit) {
+      if (!LightEmployeeControl.taskAuthorized(unit,this.taskOwner)) {
+         this.clearOwnerTask(); this.kind=WorkerWork.Kind.IDLE; this.pause(WorkerWork.State.NO_ACCESS); return true;
+      }
+      if (this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.STOP) {
+         this.pause(WorkerWork.State.IDLE); return true;
+      }
+      if (this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.FARM || this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.HAUL) return false;
+      if (this.hunger < WorkerWork.STOP_BELOW || WorkerWork.needsRecovery(this.getHealth(),this.getMaxHealth(),this.resting)) {
+         this.pause(this.hunger < WorkerWork.STOP_BELOW?WorkerWork.State.NO_FOOD:WorkerWork.State.HURT); return true;
+      }
+      if (this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.FOLLOW || this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.RALLY) {
+         var owner=world.getServer().getPlayerManager().getPlayer(this.taskOwner);
+         BlockPos goal=this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.FOLLOW
+               ? owner != null && owner.isAlive() && owner.getServerWorld()==world ? owner.getBlockPos() : null : this.taskAnchor;
+         if (goal == null || !this.loadedCorridor(world,goal,64) || !this.movementPermitted(world,goal)) this.pause(WorkerWork.State.UNAVAILABLE);
+         else { this.state=WorkerWork.State.WORKING; this.nearOrWalk(world,goal); }
+         return true;
+      }
+      boolean chop=this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.CHOP;
+      if (this.naturalGoal != null && !LightWork.naturalTarget(world,this.unitId(),this.taskOwner,this.naturalGoal,chop)) {
+         this.naturalGoal=null; this.stopWalking();
+      }
+      if (this.naturalGoal == null && this.taskAnchor != null) {
+         if(this.age < this.nextNaturalScan) return true;
+         this.nextNaturalScan=this.age+100;
+         double distance=Double.MAX_VALUE;
+         for(BlockPos p:BlockPos.iterate(this.taskAnchor.add(-8,-2,-8),this.taskAnchor.add(8,5,8))) {
+            if(!WorkerLand.loaded(world,p)) continue;
+            var block=world.getBlockState(p);
+            if(chop?!block.isIn(net.minecraft.registry.tag.BlockTags.LOGS):!block.isOf(Blocks.SWEET_BERRY_BUSH)) continue;
+            double d=p.getSquaredDistance(this.getPos());
+            if(d<distance && LightWork.naturalTarget(world,this.unitId(),this.taskOwner,p,chop)) { this.naturalGoal=p.toImmutable(); distance=d; }
+         }
+      }
+      if(this.naturalGoal == null) { this.pause(WorkerWork.State.UNAVAILABLE); return true; }
+      if(!this.approachHarvest(world,this.naturalGoal,chop)) return true;
+      var loot=LightWork.harvestNatural(world,this.unitId(),this.taskOwner,this.naturalGoal,chop,stacks->{
+         var copy=new SimpleInventory(this.cargo.size());
+         for(int i=0;i<this.cargo.size();i++) copy.setStack(i,this.cargo.getStack(i).copy());
+         for(var stack:stacks) if(!copy.addStack(stack.copy()).isEmpty()) return false;
+         return true;
+      });
+      if(loot.isEmpty()) { this.pause(WorkerWork.State.BLOCKED); return true; }
+      for(var stack:loot) { var excess=this.cargo.addStack(stack); if(!excess.isEmpty()) this.dropStack(excess); }
+      if(!this.carrying && !this.getMainHandStack().isEmpty() && this.getMainHandStack().isDamageable())
+         this.getMainHandStack().damage(1,this,e->e.sendEquipmentBreakStatus(EquipmentSlot.MAINHAND));
+      this.spend(); this.naturalGoal=null; this.nextNaturalScan=0; this.state=WorkerWork.State.WORKING;
+      return true;
+   }
+
+   private boolean visibleHarvest(ServerWorld world, net.minecraft.util.math.Vec3d eye, BlockPos goal) {
+      if(eye.squaredDistanceTo(net.minecraft.util.math.Vec3d.ofCenter(goal))>20.25) return false;
+      var hit=world.raycast(new net.minecraft.world.RaycastContext(eye,net.minecraft.util.math.Vec3d.ofCenter(goal),
+            net.minecraft.world.RaycastContext.ShapeType.OUTLINE,net.minecraft.world.RaycastContext.FluidHandling.NONE,this));
+      return hit.getType()==net.minecraft.util.hit.HitResult.Type.BLOCK && hit.getBlockPos().equals(goal);
+   }
+
+   /** A top log needs a visible stand back from the trunk, not arrival inside its base. */
+   private boolean approachHarvest(ServerWorld world,BlockPos goal,boolean chop) {
+      if(this.visibleHarvest(world,this.getEyePos(),goal)) { this.stopWalking(); return true; }
+      if(!this.getNavigation().isIdle() || this.age<this.nextPath || !WorkerLand.pathBudget(world)) return false;
+      this.nextPath=this.age+40;
+      BlockPos root=LightWork.naturalApproach(world,goal,chop), stand=null;
+      double distance=Double.MAX_VALUE;
+      for(BlockPos p:BlockPos.iterate(root.add(-3,-1,-3),root.add(3,1,3))) {
+         double d=p.getSquaredDistance(this.getPos());
+         if(d>=distance || !this.loadedCorridor(world,p,20) || !WalkTerrain.standable(world,p)
+               || !this.movementPermitted(world,p) || p.equals(this.failedPathGoal) && this.age<this.avoidGoalUntil) continue;
+         var eye=net.minecraft.util.math.Vec3d.ofBottomCenter(p).add(0,this.getEyeY()-this.getY(),0);
+         if(this.visibleHarvest(world,eye,goal)) { stand=p.toImmutable(); distance=d; }
+      }
+      if(stand==null) { this.pause(WorkerWork.State.BLOCKED); return false; }
+      this.pathGoal=stand;
+      Path path=this.walkPath(world,java.util.Set.of(stand));
+      if(path!=null && this.safeNavigationPath(world,path)) this.startWalking(path,1.0);
+      else if(this.movementWatchdog.failed(stand)) this.unstick(world,stand,"harvest_approach_failed_twice");
+      return false;
+   }
+
    boolean assignWork(ServerWorld var1, WorkerWork.Kind var2, BlockPos var3, BlockPos var4) {
       return this.assignWork(var1, var2, var3, var4, null);
    }
@@ -1664,6 +1828,7 @@ public final class LightUnitEntity extends VillagerEntity {
          this.refreshContract(var6);
          this.standbyApproached = false;
          if (var2 == WorkerWork.Kind.IDLE) {
+            this.clearOwnerTask();
             this.seedPreparation.clear();
             this.idleSupplyFailed = false;
             this.fetchSeed = false;
@@ -1710,6 +1875,7 @@ public final class LightUnitEntity extends VillagerEntity {
 
                if (this.camp.isWithinDistance(var3, 20.0) && this.camp.isWithinDistance(var4, 20.0)) {
                   this.source = var3.toImmutable();
+                  this.clearOwnerTask();
                   this.target = var4.toImmutable();
                   this.territoryBindingEpoch = TerritoryTransferCleanup.bindingEpoch(var1);
                   this.idleSupplyFailed = false;
@@ -1880,6 +2046,11 @@ public final class LightUnitEntity extends VillagerEntity {
       var2.putString("Campaign", this.campaign.name());
       var2.putBoolean("Carrying", this.carrying);
       var2.putString("Job", this.kind.name());
+      if(this.ownerTasks.active() != null && this.taskOwner != null) {
+         var2.putString("OwnerTask",this.ownerTasks.active().id());
+         var2.putUuid("TaskOwner",this.taskOwner);
+         savePos(var2,"TaskAnchor",this.taskAnchor);
+      }
       var2.putBoolean("IdleSupplyFailed", this.idleSupplyFailed);
       var2.putInt("Food", this.hunger);
       var2.putInt("Effort", this.effort);
@@ -1929,6 +2100,12 @@ public final class LightUnitEntity extends VillagerEntity {
       this.source = readPos(nbt, "Source");
       this.target = readPos(nbt, "Destination");
       this.food = readPos(nbt, "RationBox");
+      this.clearOwnerTask();
+      if(nbt.containsUuid("TaskOwner")) try {
+         this.ownerTasks.assign(dev.societybots.core.LightTaskOrders.Task.valueOf(nbt.getString("OwnerTask").toUpperCase(java.util.Locale.ROOT)));
+         this.taskOwner=nbt.getUuid("TaskOwner");
+         this.taskAnchor=readPos(nbt,"TaskAnchor");
+      } catch(IllegalArgumentException invalid) { this.clearOwnerTask(); }
       this.seedPreparation.clear();
       if (this.kind == WorkerWork.Kind.FARM) this.seedPreparation.begin(this.getWorld().getTime());
       this.supplies.readNbtList(nbt.getList("Supplies", 10));

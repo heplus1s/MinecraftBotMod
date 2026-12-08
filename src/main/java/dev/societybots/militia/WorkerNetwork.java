@@ -29,6 +29,20 @@ public final class WorkerNetwork {
    private WorkerNetwork() {
    }
 
+   static LightUnitEntity chatSelected(ServerPlayerEntity owner) {
+      return liveSelected(owner, SELECTED.get(owner));
+   }
+
+   static BlockPos chatSource(ServerPlayerEntity owner) {
+      var selection = SELECTED.get(owner);
+      return chatSelected(owner) == null || selection == null ? null : selection.source();
+   }
+
+   static BlockPos chatTarget(ServerPlayerEntity owner) {
+      var selection = SELECTED.get(owner);
+      return chatSelected(owner) == null || selection == null ? null : selection.target();
+   }
+
    public static void install() {
       LightUnitPopulation.install();
       net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {

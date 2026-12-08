@@ -31,6 +31,14 @@ public final class LightEmployeeControl {
                 && LightUnitEconomy.ownedBy(owner.getServer(), id, owner.getUuid())
                 && owner.getServerWorld().getEntity(id) instanceof LightUnitEntity light && light.isAlive();
     }
+    /** Chat grants no administrator bypass and cannot direct neutral, traded or Bot-owned workers. */
+    public static boolean taskAuthorized(LightUnitLedger.Unit unit, UUID actor) {
+        return unit != null && actor != null && actor.equals(unit.owner())
+                && unit.kind() == LightUnitLedger.Kind.WORKER
+                && unit.funding() != LightUnitLedger.Funding.PERSONAL_BOT
+                && unit.campaign().status() == LightUnitRecord.Status.OWNED
+                && unit.campaign().departingTo() == null && !unit.listed() && unit.sale() == null;
+    }
     /** Only the direct household owner can opt a light unit into delegation. */
     public static boolean direct(LightUnitLedger.Unit unit, UUID owner) {
         return unit != null && owner != null && owner.equals(unit.owner())

@@ -344,6 +344,7 @@ public final class SocietyBotsMod implements ModInitializer {
                      if (var2.targetName() == null && var2.type() == MessageType.params(MessageType.CHAT, var1).type()) {
                         String var4 = var0.getSignedContent();
                         if (!var4.isBlank() && var4.length() <= 512) {
+                           if (dev.societybots.militia.LightTaskChat.handle(var1, var4)) return;
                            if (!QuickWarOrders.handle(var1, var4)) {
                               if (!ProfessionRoutine.handle(var1, var4)) {
                                  Map<String, UUID> var5 = online(var3);
@@ -1281,6 +1282,23 @@ public final class SocietyBotsMod implements ModInitializer {
    }
 
    static boolean survivalModelEnabled() { return MODEL.plan(); }
+
+   public static boolean lightTaskModelEnabled() { return MODEL.plan(); }
+
+   /** Only the explicit light chat intake calls this; no tick or idle caller. */
+   public static CompletableFuture<String> requestLightTask(UUID unit, String text) {
+      if (!MODEL.plan()) return CompletableFuture.completedFuture("");
+      var body = request(96);
+      body.getAsJsonObject("options").addProperty("temperature", 0);
+      body.add("format", JsonParser.parseString("{\"type\":\"object\",\"properties\":{\"target\":{\"const\":\"" + unit
+            + "\"},\"task\":{\"enum\":[\"chop\",\"gather\",\"follow\",\"rally\",\"farm\",\"haul\",\"stop\"]}},\"required\":[\"target\",\"task\"],\"additionalProperties\":false}"));
+      turn(body.getAsJsonArray("messages"), "system", "只提取玩家对选中轻量工人的命令，输出严格 JSON target/task。target 固定为 " + unit
+            + "。task 为 chop砍树、gather捡拾/采集浆果、follow跟随、rally集合、farm种田、haul搬运、stop停工。不得增加地点、物品、权限或执行结果。");
+      turn(body.getAsJsonArray("messages"), "user", text);
+      var submitted = LANES.submit(unit, ModelLanes.Lane.ACTION, () -> call(body));
+      return submitted.map(future -> future.handle((response,error) -> error == null && response.statusCode() == 200
+            ? content(response,512) : "")).orElseGet(() -> CompletableFuture.completedFuture(""));
+   }
    static void cancelSurvivalDecision(UUID bot) { LANES.cancel(bot, ModelLanes.Lane.SURVIVAL); }
 
    /** Shares the existing loopback transport, eight-second deadline and bounded model scheduler. */

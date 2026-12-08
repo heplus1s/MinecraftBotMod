@@ -150,3 +150,51 @@ candidate/milestone/consumption tests, binary NBT round trips and live-adapter b
 contracts. Real terrain, runtime Mixin health, companion-mod purchases and Case 1–5
 remain the queued server acceptance work. Siting is conservative and historical builds
 made only of unrecorded natural blocks retain the existing provenance limitation.
+
+## On-demand light-worker tasks (pkg6)
+
+The stable task IDs are `chop`, `gather`, `follow`, `rally`, `farm`, `haul`, `stop`.
+Right-click an owned worker to select it, then speak directly, for example `过来跟我走`,
+`在这里集合`, `去砍周围的树`, `去采集浆果`, `在这里种田`,
+`把箱子里的东西搬过去`, or `停工`. `工人，...` also addresses a single nearby owned
+worker when there is no selection. Ambiguous selection asks the player to select one.
+The current ledger owner alone can direct a household worker; neutral civilians,
+soldiers, personal-Bot employees, sale and redemption transitions do not accept these
+player tasks. Chinese personal-name addressing belongs to the queued naming package.
+
+Only this chat event requests an intent proposal. Enabled planning uses the existing
+local model configuration (default `qwen3:4b`), loopback `/api/chat`, ACTION lane,
+queue bounds and eight-second HTTP deadline, at most once per utterance. Disabled,
+busy, unreachable, timed-out and invalid responses use deterministic rules, with no
+retry. Idle and work ticks execute deterministic code and issue zero model requests.
+The exact JSON object contains only `target` (the selected live unit UUID) and `task`.
+Unknown/duplicate/extra fields, malformed JSON, invented units, unsupported task IDs,
+negations, questions and quoted commands cannot authorize work. Named destinations,
+coordinates and unsupported resources are rejected rather than substituted. A newer
+utterance, UI assignment, contract change or stop invalidates older callbacks; replies
+recheck owner, contract, world, life, loaded entity and proximity on the server thread.
+Stop takes effect immediately while its optional proposal is pending.
+
+`chop` selects nearby short rooted trees with natural leaves, top log first, and requires
+a loaded, safe ground approach, sight and physical reach. `gather` collects mature
+wilderness berry bushes. These tasks use vanilla loot, bounded cargo capacity and real
+tool durability; cargo remains physical inventory and can subsequently be delivered
+through an authorized haul order. Missing targets or full cargo stop productive work.
+Farm uses the existing 3x3 wheat harvest/replant and real seed supply loop, defaulting
+to nearby existing owned farmland and an owned supply/output container when available.
+Haul uses the existing recorded source/destination boxes and transactional transfers;
+set those two work points through the existing interaction first. These chat work sites
+require the owner's actual land title and exclude native villages and blueprint sites.
+Missing land, plots, boxes or materials produce an actual dependency acknowledgement.
+Held tools are retained when switching to haul; stop retains all cargo and supplies.
+
+Follow tracks the owner in the same dimension; rally holds the owner's position at
+acceptance. Both use the existing loaded-only segmented terrain paths and watchdog.
+Unloaded, forbidden or distant goals pause movement. Task, owner and anchor persist in
+entity NBT and are revalidated against the ledger after loading. Natural harvesting
+checks unclaimed land, village references, construction/machinery surveys, reservations
+and persisted resident camps. There is no teleport or forced chunk loading. Existing
+historical-natural-block provenance limits and conservative tree/site rejection remain.
+Validation is offline parser, request-count, authorization, stale-stop lifecycle and
+live-adapter bytecode testing; real Ollama, terrain and companion-mod acceptance remain
+in pkg9. Spawn, purchase, billing, naming and offline redemption keep their existing paths.
