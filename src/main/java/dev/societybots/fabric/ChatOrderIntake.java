@@ -277,10 +277,11 @@ final class ChatOrderIntake {
     private static void markDispatched(Pending order,ChatWorkOrder.Draft draft,Map<ThreadKey,Pending> threads) {
         threads.put(key(order),new Pending(order.owner(),order.code(),draft,order.anchor(),order.deadline(),order.target(),true));
     }
-    /** Read a settled home only; this package does not choose, construct or persist one. */
+    /** Read an existing safe paid home or persisted personal base; intake never creates a camp. */
     static net.minecraft.util.math.BlockPos defaultStart(ServerPlayerEntity bot) {
         if(bot==null || !bot.isAlive()) return null;
         var home=VillageSettlements.settledHome(bot.getServerWorld(),bot.getUuid());
+        if(home==null || !safeStart(bot,home)) home=ResidentCamp.safeHome(bot);
         return ChatWorkOrder.defaultStart(home,botFeet(bot),point->safeStart(bot,point)).orElse(null);
     }
     static boolean safeStart(ServerPlayerEntity bot,net.minecraft.util.math.BlockPos point) {

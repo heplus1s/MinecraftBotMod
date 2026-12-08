@@ -641,7 +641,7 @@ public final class VillageSettlements extends PersistentState {
                            if (var3 == null
                               || var21 == null
                               || !var3.equals(var21.owner)
-                              || !var21.state.equals(var20) && (!var20.isOf(Blocks.BARREL) || !ownedStore(var0, var3, var7))) {
+                              || !witnessState(var21.state).equals(witnessState(var20)) && (!var20.isOf(Blocks.BARREL) || !ownedStore(var0, var3, var7))) {
                               return false;
                            }
                         }
@@ -660,6 +660,7 @@ public final class VillageSettlements extends PersistentState {
    }
 
    private static boolean artificial(BlockState var0) {
+      if (var0.isOf(Blocks.FARMLAND) || var0.getBlock() instanceof net.minecraft.block.CropBlock) return true;
       if (var0.isAir()) {
          return false;
       } else {
@@ -844,7 +845,7 @@ public final class VillageSettlements extends PersistentState {
                BlockState var6 = var0.getBlockState(var4);
                if (artificial(var6)) {
                   VillageSettlements.Witness var7 = var3.construction.get(var4);
-                  if ((var7 == null || !var1.equals(var7.owner) || !var6.equals(var7.state)) && (!var6.isOf(Blocks.BARREL) || !ownedStore(var0, var1, var4))) {
+                  if ((var7 == null || !var1.equals(var7.owner) || !witnessState(var6).equals(witnessState(var7.state))) && (!var6.isOf(Blocks.BARREL) || !ownedStore(var0, var1, var4))) {
                      return false;
                   }
                }
@@ -857,10 +858,25 @@ public final class VillageSettlements extends PersistentState {
 
    static void rememberConstruction(ServerWorld var0, UUID var1, BlockPos var2, BlockState var3) {
       VillageSettlements var4 = get(var0);
-      if (artificial(var3) && var4.construction.size() < 65536) {
+      if ((artificial(var3) || var3.isOf(Blocks.WATER)) && var4.construction.size() < 65536) {
          var4.construction.put(var2.toImmutable(), new VillageSettlements.Witness(var1, var3));
          var4.markDirty();
       }
+   }
+
+   private static BlockState witnessState(BlockState state) {
+      if (state.contains(net.minecraft.state.property.Properties.LIT)) state = state.with(net.minecraft.state.property.Properties.LIT, false);
+      if (state.contains(net.minecraft.block.BedBlock.OCCUPIED)) state = state.with(net.minecraft.block.BedBlock.OCCUPIED, false);
+      if (state.isOf(Blocks.FARMLAND)) state = state.with(net.minecraft.block.FarmlandBlock.MOISTURE, 0);
+      if (state.getBlock() instanceof net.minecraft.block.CropBlock crop) state = crop.getDefaultState();
+      return state;
+   }
+
+   static boolean witnessedConstruction(ServerWorld world, UUID owner, BlockPos pos) {
+      if (!available(world,pos)) return false;
+      var witness = get(world).construction.get(pos);
+      return witness != null && owner.equals(witness.owner)
+         && witnessState(witness.state).equals(witnessState(world.getBlockState(pos)));
    }
 
    private static boolean warBreakable(BlueprintCatalog.Cell var0) {
@@ -1824,6 +1840,8 @@ public final class VillageSettlements extends PersistentState {
    }
 
    private static boolean buildFormalHome(ServerWorld var0, ServerPlayerEntity var1, boolean var2) {
+      if (var2 && !IndependentAutonomy.homeWorkAllowed(var1)) return false;
+      if (var2 && !get(var0).homes.containsKey(var1.getUuid()) && !ResidentCamp.readyForPaidHome(var1)) return false;
       if (var2) LOG.info("SB_SETTLE bot={} status=ATTEMPT",var1.getName().getString());
       MinecraftServer var3 = var0.getServer();
       UUID var4 = var1.getUuid();
@@ -1869,7 +1887,7 @@ public final class VillageSettlements extends PersistentState {
                && var8.getServerWorld() == var0
                && !BlueprintProjects.explicitBusy(var3, var6)
                && (LightBuyerAccess.liveIndependent(var8)
-                  ? dev.societybots.core.ProfessionChains.mayRun(AdvancedPriorities.level(var8))
+                  ? IndependentAutonomy.homeWorkAllowed(var8) && dev.societybots.core.ProfessionChains.mayRun(AdvancedPriorities.level(var8))
                   : !ResidentSurvival.mustSuspend(var8))) {
                boolean var9 = LightBuyerAccess.liveIndependent(var8);
                if (var9 || VillageSettlements.LayerTwo.eligible(var3, var6)) {
@@ -2488,7 +2506,7 @@ public final class VillageSettlements extends PersistentState {
          NbtCompound var29 = var25.getCompound(var27);
          if (var29.containsUuid("owner") && var29.contains("pos", 4)) {
             BlockState var32 = NbtHelper.toBlockState(Registries.BLOCK.getReadOnlyWrapper(), var29.getCompound("state"));
-            if (artificial(var32) && !machine(var32)) {
+            if ((artificial(var32) || var32.isOf(Blocks.WATER)) && !machine(var32)) {
                var1.construction.put(BlockPos.fromLong(var29.getLong("pos")), new VillageSettlements.Witness(var29.getUuid("owner"), var32));
             }
          }

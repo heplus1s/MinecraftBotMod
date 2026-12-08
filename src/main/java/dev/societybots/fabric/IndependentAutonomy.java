@@ -100,6 +100,8 @@ public final class IndependentAutonomy {
         Integer buildingRetry;
         int next;
         int cursor;
+        int nextHomeCheck;
+        int nextCamp;
         Job job;
         Drops drops;
         float progress;
@@ -232,6 +234,7 @@ public final class IndependentAutonomy {
             + " routine=" + routine + " target=" + (s.job == null ? "none" : s.job.target())
             + " block_reason=" + s.blockReason + " next_plan_tick=" + s.next
             + " last_result=" + (s.result == null ? "none" : s.result.id()+":"+s.result.status()+":"+s.result.reason())
+            + " home_base=" + ResidentCamp.stage(bot)
             + s.brain.diagnostic();
     }
 
@@ -325,6 +328,11 @@ public final class IndependentAutonomy {
         return ownedOrUntouched(bot, target);
     }
 
+    static boolean homeWorkAllowed(ServerPlayerEntity bot) {
+        return bot != null && bot.isAlive() && AdvancedPriorities.eligible(bot)
+                && !bot.isCreative() && !bot.isSpectator() && !explicitOrder(bot) && !preempted(bot);
+    }
+
     private static boolean preempted(ServerPlayerEntity bot) {
         ServerWorld world = bot.getServerWorld();
         MinecraftServer server = world.getServer();
@@ -351,6 +359,10 @@ public final class IndependentAutonomy {
                 sessions.put(id, s);
             }
             s.harvestDrops.expire(now);
+            if (now >= s.nextHomeCheck) {
+                ResidentCamp.observe(bot);
+                s.nextHomeCheck = now + 600;
+            }
             if (Math.floorMod(now + id.hashCode(), 100) == 0) WorldCounters.observeShops(bot);
             var priority = AdvancedPriorities.level(bot);
             if (s.priority != priority) {
@@ -382,6 +394,10 @@ public final class IndependentAutonomy {
                 collect(s, now);
             } else if (s.skill != null && now >= s.next) {
                 plan(s, now);
+            }
+            if (s.skill == null && s.job == null && s.drops == null && !s.brain.inFlight() && now >= s.nextCamp) {
+                s.nextCamp = now + 80;
+                if (campStep(s, now)) continue;
             }
             think(s, now);
         }
@@ -434,7 +450,7 @@ public final class IndependentAutonomy {
         return new SurvivalBrain.Snapshot(s.skill == null ? "none" : s.skill.id(), s.result,
                 timber(s.bot), resourceStock(s.bot), food, s.bot.getHungerManager().getFoodLevel(),
                 toolsMissing, WorldCounters.rememberedShopAvailable(s.bot), stock, home,
-                toolsMissing ? "starter_tools" : home ? "paid_worker_or_nobility" : "home_purchase_or_build",
+                toolsMissing ? "starter_tools" : home ? "paid_worker_or_nobility" : ResidentCamp.stage(s.bot),
                 new ArrayList<>(s.recentBlocks));
     }
 
@@ -451,7 +467,8 @@ public final class IndependentAutonomy {
         s.retry.values().removeIf(deadline -> IndependentAutonomyPolicy.ready(now, deadline));
         s.next = now + REST;
         BlockPos home = VillageSettlements.settledHome(s.world, s.bot.getUuid());
-        BlockPos anchor = home == null ? s.bot.getBlockPos() : home;
+        BlockPos personal = home == null ? ResidentCamp.safeHome(s.bot) : home;
+        BlockPos anchor = personal == null ? s.bot.getBlockPos() : personal;
         if ((s.skill == Skill.CHOP_TREE || s.skill == Skill.MINE_RESOURCE)
                 && s.bot.getInventory().getEmptySlot()<0) {
             finishSkill(s,Status.MISSING,"inventory_space",now);
@@ -496,6 +513,10 @@ public final class IndependentAutonomy {
                 if (!LightBuyerAccess.liveIndependent(s.bot)) finishSkill(s, Status.BLOCKED, "independent_resident_required", now);
                 else if (stage0Needed(s.bot)) finishSkill(s, Status.MISSING, "starter_tools", now);
                 else if (VillageSettlements.settledHome(s.world, s.bot.getUuid()) == null) {
+                    if (!ResidentCamp.readyForPaidHome(s.bot)) {
+                        if (!campStep(s, now)) finishSkill(s, Status.MISSING, s.blockReason, now);
+                        return;
+                    }
                     boolean moved = VillageSettlements.advanceCareerHome(s.bot);
                     finishSkill(s, moved ? Status.SUCCESS : Status.MISSING, moved ? "home_purchase_or_build_progress" : "land_reserve_site_or_materials", now);
                 } else if (dev.societybots.militia.LightUnitEconomy.purchaseForCareer(s.bot)) {
@@ -506,6 +527,20 @@ public final class IndependentAutonomy {
                 }
             }
         }
+    }
+
+    private static boolean campStep(Session s, int now) {
+        var step = ResidentCamp.advance(s.bot);
+        s.blockReason = step.reason();
+        if (step.walkTo() != null) {
+            var route = WorkWalk.toExactPoint(s.bot, step.walkTo())
+                    .map(walk -> walk.restrict(p -> safeWalk(s.bot, p))).orElse(null);
+            if (route == null) return false;
+            s.job = new Job(Goal.SCOUT, step.walkTo(), null, route, now + 1200);
+            return true;
+        }
+        s.next = now + REST;
+        return step.progressed();
     }
 
     private static int resourceStock(ServerPlayerEntity bot) {
@@ -1006,7 +1041,7 @@ public final class IndependentAutonomy {
         return count;
     }
 
-    private static boolean craft(ServerPlayerEntity bot, Identifier id, Item output, int size, Map<Integer, Item> layout) {
+    static boolean craft(ServerPlayerEntity bot, Identifier id, Item output, int size, Map<Integer, Item> layout) {
         if (size == 3 && table(bot) == null) return false;
         var world = bot.getServerWorld();
         var inventory = bot.getInventory();

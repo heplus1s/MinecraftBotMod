@@ -36,8 +36,8 @@ and natural-tree recognition use the project's construction/village surveys and 
 block observations; old unrecorded structures made solely from natural blocks have no
 complete placement history. Tall/inaccessible crowns, unloaded mine edges, missing
 resources and unapproved land safely report a dependency/block instead of forcing work.
-Home-base NBT, light-unit generation/UI and naming stay in
-their queued packages.
+Personal home-base NBT and camps are described below. Light-unit generation/UI and
+naming stay in their queued packages.
 
 ## Continuous survival brain (pkg3)
 
@@ -76,7 +76,8 @@ feeds the existing profession intake. Light-unit chat is handled in its queued p
 
 A gathering order starts without a location question: read an existing settled home
 if its position passes the live safety checks, otherwise use the Bot's safe current
-position. Nothing creates or persists a home here. Unspecified quantities use the
+position. Intake reads homes without creating one; pkg5 also supplies a persisted
+personal base when it passes the same safety checks. Unspecified quantities use the
 bounded 256-item limit; an omitted depot permits keeping real harvest in inventory.
 Explicit quantities and registered depots remain effective. Successful intake sends
 one short Chinese acknowledgement. Missing tools, unsafe terrain or revoked staff
@@ -105,3 +106,47 @@ the job. Surveys remain conservative near buildings and machinery, and cannot pr
 the provenance of every historical structure made entirely from natural blocks.
 Validation for this package is offline parser/policy tests plus adapter bytecode
 contracts; live Ollama, terrain and companion-mod acceptance remain in Case 1–5.
+
+## Personal resident bases and progressive camps (pkg5 / t480u-2)
+
+`ResidentHomeBases` saves UUID, dimension, block position, stage and temporary status
+in the overworld PersistentState `societybots-personal-bases`. NBT reads do not inspect
+the world. The autonomous resident loop checks at most ten sites in the current and
+eight surrounding loaded chunks, once per 600 ticks. The entire camp and protection
+margin must be loaded. It checks unclaimed land, modification/traversal rights, village
+references, machinery/construction surveys, blueprint reservations and safe ground.
+Natural grass/ferns may be cleared with vanilla breaking at work reach. Other residents'
+persisted camps keep their space even while those residents are offline.
+
+If no legal site qualifies, a safe current position is persisted as temporary and
+retried later. Temporary bases authorize no building. An established base in another
+dimension or an unloaded footprint remains recorded until it can be revalidated;
+neither selection nor restart validation requests a chunk load. `defaultStart` reads a
+safe existing paid home, then a safe personal base, then the Bot's safe current position.
+`/botmod autonomy-why` includes the camp stage and current material/block reason.
+
+Each idle camp step, or `advance_career` step, performs bounded work:
+
+| Stage | Physical milestone |
+| --- | --- |
+| A | Inventory-backed crafting table, furnace, chest and a two-cell white bed. Existing live recipes consume logs/planks, stone and wool. Bed placement validates both cells and rolls back a partial write. |
+| B | A plank windbreak and roof, plus three tilled and seeded wheat cells. Planks of any wood type are consumed. A real hoe loses durability; real wheat seeds are consumed. Vanilla dry farmland is allowed; existing water/rain hydrate it. A real filled water bucket can irrigate a closed basin built from real planks, leaving an empty bucket. Water placement obeys dimension rules. |
+| C | The existing paid `VillageLandPurchases.acquireResidence` and home builder run after the physical camp milestones. Bank receipts, reserves and title approval remain required; a paid purchase already approved can continue if its new title overlaps the former wilderness camp. |
+| SETTLED | A completed, title-backed home is observed through the existing `settledHome` path. |
+
+Missing wool, seeds, tools, suitable soil or route access returns a dependency and
+leaves normal survival work running. Items are never synthesized. Recipes use the
+existing live recipe/inventory commit; construction and planting consume one physical
+item only after successful world placement. Buildings, both bed halves, farmland,
+crops and bucket water receive persistent construction witnesses. Witness comparison
+permits furnace lighting, bed occupancy, crop growth and farmland moisture changes.
+Every mutation rechecks loaded cells, land, reservations and nearby construction;
+there is no chest inventory extraction in the camp path.
+
+Accepted explicit player orders retain priority through `playerOrder`, the shared
+preemption gates and the same stopped `WorkWalk` job used by autonomous movement.
+Buyout/redemption locks remain authoritative. This package is verified offline with
+candidate/milestone/consumption tests, binary NBT round trips and live-adapter bytecode
+contracts. Real terrain, runtime Mixin health, companion-mod purchases and Case 1–5
+remain the queued server acceptance work. Siting is conservative and historical builds
+made only of unrecorded natural blocks retain the existing provenance limitation.
