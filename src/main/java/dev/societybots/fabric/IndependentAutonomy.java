@@ -82,6 +82,7 @@ public final class IndependentAutonomy {
         Job job;
         Drops drops;
         float progress;
+        String blockReason = "none";
 
         Session(ServerPlayerEntity bot) {
             this.bot = bot;
@@ -112,6 +113,16 @@ public final class IndependentAutonomy {
 
     private static Session current(ServerPlayerEntity bot) {
         return SESSIONS.getOrDefault(bot.getServerWorld().getServer(), Map.of()).get(bot.getUuid());
+    }
+
+    static String diagnostic(ServerPlayerEntity bot) {
+        Session s = current(bot);
+        if (s == null) return "decision=no_active_session skill=none routine=none block_reason=unobserved";
+        String decision = s.priority == null ? "unobserved" : s.priority.name();
+        String routine = s.drops != null ? "COLLECT" : s.job != null ? s.job.goal().name() : "WAIT_OR_PLAN";
+        return "decision=" + decision + " skill=" + (s.stage == null || s.priority != AdvancedArbitration.Level.STAGE0 ? "none" : s.stage.name())
+            + " routine=" + routine + " target=" + (s.job == null ? "none" : s.job.target())
+            + " block_reason=" + s.blockReason + " next_plan_tick=" + s.next;
     }
 
     /** The shared vanilla pickup point covers both collect() and later player collisions. */
@@ -237,6 +248,7 @@ public final class IndependentAutonomy {
             }
             if (preempted(bot)) {
                 s.stop();
+                s.blockReason = "preempted:" + priority;
                 s.next = now + REST;
                 continue;
             }
@@ -260,6 +272,7 @@ public final class IndependentAutonomy {
     }
 
     private static void plan(Session s, int now) {
+        s.blockReason = "none";
         s.retry.values().removeIf(deadline -> IndependentAutonomyPolicy.ready(now, deadline));
         s.next = now + REST;
         // Seek scarce timber first, then exposed ore with a suitable real tool, then scout.
@@ -641,6 +654,7 @@ public final class IndependentAutonomy {
                     // Existing autonomy deliberately rejects plain stone: no natural/placed provenance port exists.
                     // Do not silently relabel masonry VERIFIED_NATURAL. Inventory cobble/blackstone/deepslate is usable.
                     LOG.info("SB_STAGE0 bot={} blocked=natural_stone_provenance_or_materials step={}",bot.getName().getString(),step);
+                    s.blockReason = "natural_stone_provenance_or_materials";
                     s.next = now + 200;
                 }
             }
@@ -791,6 +805,7 @@ public final class IndependentAutonomy {
     }
 
     private static void fail(Session s, Job job, int now) {
+        s.blockReason = "target_failed_or_changed";
         defer(s, job.target(), now);
         s.stop();
         s.next = now + 1;

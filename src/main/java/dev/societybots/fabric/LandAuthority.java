@@ -32,6 +32,12 @@ public final class LandAuthority {
       }
    }
 
+   /** Light navigation retains autonomous title checks and existing scoped construction permits. */
+   public static boolean mayTraverseLight(ServerWorld world, UUID worker, BlockPos pos) {
+      return WalkTerrain.loaded(world, pos) && (mayActAutonomously(world, worker, pos)
+         || BlueprintProjects.crewAssigned(world, worker) && ContractCompanions.allows(world, worker, pos));
+   }
+
    public static boolean mayWorkAsOwner(ServerWorld var0, UUID var1, BlockPos var2) {
       if (var0 != null && var1 != null && var2 != null) {
          try {

@@ -12,6 +12,9 @@ public final class WorkProgress {
     public static boolean arrived(int x, int y, int z, int tx, int ty, int tz) {
         return Math.abs((long)x - tx) <= 1 && Math.abs((long)y - ty) <= 1 && Math.abs((long)z - tz) <= 1;
     }
+    public static boolean near(double x, double y, double z, double tx, double ty, double tz) {
+        return Math.hypot(x - tx, z - tz) <= 0.48 && Math.abs(y - ty) <= 0.6;
+    }
     public static boolean standby(Employment employment, boolean assigned) {
         return employment.employer() != null && employment.scheme() != Employment.Scheme.INDEPENDENT && !assigned;
     }

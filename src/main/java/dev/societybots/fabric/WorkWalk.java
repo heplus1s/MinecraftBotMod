@@ -1,6 +1,9 @@
 package dev.societybots.fabric;
 
 import dev.societybots.core.Routes;
+import dev.societybots.core.MovementWatchdog;
+import dev.societybots.core.WalkPlanning;
+import dev.societybots.core.WorkProgress;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -8,8 +11,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.passive.HorseEntity;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -41,7 +42,11 @@ final class WorkWalk {
    private final long deadline;
    private Routes route;
    private final Set<Routes.Pos> interactionStands;
-   private int interactionRetries;
+   private final MovementWatchdog<BlockPos> watchdog = new MovementWatchdog<>();
+   private boolean intermediate;
+   private boolean detouring;
+   private int recoveries;
+   private String reason = "planning";
    private List<Routes.Node> steps;
    private int next;
    private long movingSince;
@@ -61,9 +66,9 @@ final class WorkWalk {
       this.targetFace = var7;
       this.targetSide = var8;
       this.horse = var6;
-      this.deadline = this.world.getTime() + 360L;
-      this.interactionStands = (Set<Routes.Pos>)(var5 ? Set.of() : new HashSet<>(var4));
-      this.route = this.routeFrom(this.mover().getBlockPos(), var4);
+      this.deadline = this.world.getTime() + 1600L;
+      this.interactionStands = new HashSet<>(var4);
+      this.planRoute();
    }
 
    private Routes routeFrom(final BlockPos var1, Set<Routes.Pos> var2) {
@@ -77,9 +82,9 @@ final class WorkWalk {
             @Override
             public boolean permitted(Routes.Node var1x) {
                BlockPos var2x = WorkWalk.block(var1x.pos());
-               return Math.abs((long)var2x.getX() - var1.getX()) <= 20L
-                  && Math.abs((long)var2x.getZ() - var1.getZ()) <= 20L
-                  && Math.abs((long)var2x.getY() - var1.getY()) <= 4L
+               return Math.abs((long)var2x.getX() - var1.getX()) <= 12L
+                  && Math.abs((long)var2x.getZ() - var1.getZ()) <= 12L
+                  && Math.abs((long)var2x.getY() - var1.getY()) <= 12L
                   && WorkWalk.this.supportsMove(var2x);
             }
 
@@ -91,10 +96,7 @@ final class WorkWalk {
                   BlockPos from = WorkWalk.block(var1x.pos());
                   for (int dy = -1; dy <= 1; dy++) {
                      BlockPos to = from.offset(var3).up(dy);
-                     // Headroom over the lower cell is required for a one-block step.
-                     BlockPos clearance = dy > 0 ? from.up(2) : to.up(2);
-                     if (dy == 0 || WorkWalk.this.horse == null && WorkWalk.loaded(world, clearance)
-                           && world.getBlockState(clearance).isAir()) {
+                     if ((dy == 0 || WorkWalk.this.horse == null) && WalkTerrain.stepClear(world, from, to)) {
                         var2x.add(new Routes.Arc(WorkWalk.node(to), dy == 0 ? 1 : 2));
                      }
                   }
@@ -105,15 +107,49 @@ final class WorkWalk {
          },
          node(var1),
          var2,
-         512
+         1024
       );
+   }
+
+   private BlockPos currentCell() {
+      Entity mover = this.mover();
+      return standingCell(mover);
+   }
+
+   private static BlockPos standingCell(Entity mover) {
+      return BlockPos.ofFloored(mover.getX(), mover.getY() + 0.5, mover.getZ());
+   }
+
+   private void planRoute() {
+      BlockPos from = this.currentCell();
+      Routes.Pos waypoint = WalkPlanning.segment(node(from).pos(), node(this.target).pos());
+      this.intermediate = !waypoint.equals(node(this.target).pos());
+      Set<Routes.Pos> goals = new HashSet<>();
+      if (this.intermediate) {
+         BlockPos center = block(waypoint);
+         List<BlockPos> candidates = new ArrayList<>();
+         for (BlockPos pos : BlockPos.iterate(center.add(-2, -4, -2), center.add(2, 4, 2))) {
+            if (this.supportsMove(pos) && pos.getSquaredDistance(this.target) < from.getSquaredDistance(this.target))
+               candidates.add(pos.toImmutable());
+         }
+         candidates.sort(java.util.Comparator.comparingDouble(pos -> pos.getSquaredDistance(center)));
+         candidates.stream().limit(8).forEach(pos -> goals.add(node(pos).pos()));
+      } else {
+         this.interactionStands.stream().filter(pos -> this.supportsMove(block(pos))).limit(64).forEach(goals::add);
+      }
+      this.route = goals.isEmpty() ? null : this.routeFrom(from, goals);
+      this.steps = null;
+   }
+
+   private static boolean travelRange(ServerPlayerEntity bot, BlockPos target) {
+      return WalkPlanning.inRange(node(bot.getBlockPos()).pos(), node(target).pos());
    }
 
    static Optional<WorkWalk> toInteraction(ServerPlayerEntity var0, BlockPos var1) {
       if (SocietyBotsMod.isRegisteredOrdinary(var0)
          && loaded(var0.getServerWorld(), var1)
-         && !(var0.squaredDistanceTo(Vec3d.ofCenter(var1)) > 256.0)
-         && standable(var0, var0.getBlockPos())) {
+         && travelRange(var0, var1)
+         && standable(var0, standingCell(var0))) {
          Set var2 = approachStands(var0, var1);
          return var2.isEmpty() ? Optional.empty() : CarpetMotion.open(var0).map(var3 -> new WorkWalk(var0, var1, var3, var2, false, null));
       } else {
@@ -124,8 +160,8 @@ final class WorkWalk {
    static Optional<WorkWalk> toFaceInteraction(ServerPlayerEntity var0, BlockPos var1, Vec3d var2, Direction var3) {
       if (SocietyBotsMod.isRegisteredOrdinary(var0)
          && loaded(var0.getServerWorld(), var1)
-         && !(var0.squaredDistanceTo(Vec3d.ofCenter(var1)) > 256.0)
-         && standable(var0, var0.getBlockPos())) {
+         && travelRange(var0, var1)
+         && standable(var0, standingCell(var0))) {
          Set var4 = approachStands(var0, var1, var2, var3);
          return var4.isEmpty() ? Optional.empty() : CarpetMotion.open(var0).map(var5 -> new WorkWalk(var0, var1, var5, var4, false, null, var2, var3));
       } else {
@@ -148,8 +184,8 @@ final class WorkWalk {
 
    static Optional<WorkWalk> toPoint(ServerPlayerEntity bot, BlockPos target) {
       if (!SocietyBotsMod.isRegisteredOrdinary(bot)
-            || bot.squaredDistanceTo(Vec3d.ofCenter(target)) > 256.0
-            || !standable(bot, bot.getBlockPos())) return Optional.empty();
+            || !travelRange(bot, target)
+            || !standable(bot, standingCell(bot))) return Optional.empty();
       Set<Routes.Pos> stands = pointStands(bot, target);
       return stands.isEmpty() ? Optional.empty()
          : CarpetMotion.open(bot).map(motion -> new WorkWalk(bot, target, motion, stands, true, null));
@@ -157,7 +193,7 @@ final class WorkWalk {
 
    static Optional<WorkWalk> toExactPoint(ServerPlayerEntity bot, BlockPos target) {
       if (!SocietyBotsMod.isRegisteredOrdinary(bot) || !standable(bot, target)
-            || !standable(bot, bot.getBlockPos()) || bot.squaredDistanceTo(Vec3d.ofCenter(target)) > 256.0)
+            || !standable(bot, standingCell(bot)) || !travelRange(bot, target))
          return Optional.empty();
       return CarpetMotion.open(bot).map(motion -> {
          WorkWalk walk = new WorkWalk(bot, target, motion, Set.of(node(target).pos()), true, null);
@@ -172,7 +208,7 @@ final class WorkWalk {
             && var0.getVehicle() == var1
             && var1.getWorld() == var0.getWorld()
             && var1.getBlockY() == var2.getY()
-            && !(var1.squaredDistanceTo(Vec3d.ofCenter(var2)) > 256.0)
+            && WalkPlanning.inRange(node(var1.getBlockPos()).pos(), node(var2).pos())
             && suitableGround(var0, var1.getBlockPos())
             && suitableGround(var0, var2)
          ? CarpetMotion.open(var0).map(var3 -> new WorkWalk(var0, var2, var3, Set.of(node(var2).pos()), true, var1))
@@ -190,7 +226,7 @@ final class WorkWalk {
          ? (var1 == null ? toExactPoint(var0, var2) : mounted(var0, var1, var2)).map(var3x -> {
             var3x.combatOwner = var3;
             var3x.combatGate = var4;
-            var3x.route = var3x.routeFrom(var3x.mover().getBlockPos(), Set.of(node(var2).pos()));
+            var3x.planRoute();
             return (WorkWalk)var3x;
          })
          : Optional.empty();
@@ -202,13 +238,14 @@ final class WorkWalk {
 
    WorkWalk restrict(Predicate<BlockPos> gate) {
       this.movementGate = gate;
-      this.route = routeFrom(this.mover().getBlockPos(), this.point ? (this.tolerantPoint ? pointStands(this.bot, this.target) : Set.of(node(this.target).pos())) : this.interactionStands);
+      this.planRoute();
       return this;
    }
 
    private boolean supportsMove(BlockPos var1) {
-      return this.movementGate.test(var1) && (this.combatOwner == null || CombatBoundary.safe(this.world, this.combatOwner, var1) && this.combatGate.test(var1))
-         && (this.horse == null ? standable(this.bot, var1) : suitableGround(this.bot, var1));
+      return (this.horse == null ? standable(this.bot, var1) : suitableGround(this.bot, var1))
+         && this.movementGate.test(var1)
+         && (this.combatOwner == null || CombatBoundary.safe(this.world, this.combatOwner, var1) && this.combatGate.test(var1));
    }
 
    private static boolean suitableGround(ServerPlayerEntity var0, BlockPos var1) {
@@ -222,86 +259,109 @@ final class WorkWalk {
          }
 
          ServerWorld var4 = var0.getServerWorld();
-         return loaded(var4, var1.up(2)) && var4.getBlockState(var1.up(2)).isAir();
+         return WalkTerrain.clear(var4, var1.up(2));
       }
    }
 
    WorkWalk.Result tick() {
       Result result = tickObserved();
+      if (result != Result.MOVING) this.motion.stop();
+      WorkObservation.movement(this.bot, result.name(), this.reason, this.target);
       if (result != Result.MOVING || this.world.getTime() % 100 == 0)
          WorkObservation.arrival(this.point ? "work_point" : "work_interaction", result.name(), this.bot, this.observationStart, this.target);
       return result;
    }
 
    private WorkWalk.Result tickObserved() {
-      long var1 = this.world.getTime();
-      if (!SocietyBotsMod.isRegisteredOrdinary(this.bot)
-         || this.bot.getServerWorld() != this.world
-         || var1 >= this.deadline
-         || (this.horse == null ? this.bot.hasVehicle() : this.bot.getVehicle() != this.horse || !this.horse.isAlive() || !this.horse.isSaddled())
-         || this.mover().isTouchingWater()
-         || !this.supportsMove(this.mover().getBlockPos())) {
-         return WorkWalk.Result.BLOCKED;
-      } else if (this.point
-         ? !(this.tolerantPoint ? arrived(this.mover().getBlockPos(), this.target)
-            : this.mover().getPos().squaredDistanceTo(Vec3d.ofBottomCenter(this.target)) <= 0.2304)
-         : (this.targetFace == null ? !reachable(this.bot, this.target) : visibleFace(this.bot, this.target, this.targetFace, this.targetSide) == null)) {
-         if (this.steps == null) {
-            Routes.State var3 = this.route.step(16);
-            if (var3 == Routes.State.SEARCHING) {
-               return WorkWalk.Result.MOVING;
-            }
-
-            if (var3 != Routes.State.FOUND) {
-               return WorkWalk.Result.BLOCKED;
-            }
-
-            this.steps = this.route.path();
-            this.next = !this.point && this.steps.size() == 1 ? 0 : 1;
-            this.movingSince = var1;
-         }
-
-         if (var1 - this.movingSince <= 30L && this.next < this.steps.size()) {
-            BlockPos var9 = block(this.steps.get(Math.max(0, this.next - 1)).pos());
-            BlockPos var4 = block(this.steps.get(this.next).pos());
-            BlockPos var5 = this.mover().getBlockPos();
-            if ((var5.equals(var9) || var5.equals(var4)) && this.supportsMove(var4)) {
-               Vec3d var6 = Vec3d.ofBottomCenter(var4);
-               double var7 = !this.point && this.next == this.steps.size() - 1 ? 0.1 : 0.26;
-               if (this.mover().getPos().squaredDistanceTo(var6) <= var7 * var7) {
-                  this.motion.stop();
-                  this.next++;
-                  this.movingSince = var1;
-                  return WorkWalk.Result.MOVING;
-               } else {
-                  return this.motion.move(this.mover().getPos(), var6) ? WorkWalk.Result.MOVING : WorkWalk.Result.BLOCKED;
-               }
-            } else {
-               return this.retryInteraction();
-            }
-         } else {
-            return this.retryInteraction();
-         }
-      } else {
-         this.motion.stop();
-         return WorkWalk.Result.REACHED;
+      long now = this.world.getTime();
+      BlockPos current = this.currentCell();
+      if (!SocietyBotsMod.isRegisteredOrdinary(this.bot) || this.bot.getServerWorld() != this.world
+            || now >= this.deadline
+            || (this.horse == null ? this.bot.hasVehicle() : this.bot.getVehicle() != this.horse || !this.horse.isAlive() || !this.horse.isSaddled())
+            || this.mover().isTouchingWater()) {
+         this.reason = now >= this.deadline ? "travel_deadline" : "actor_unavailable";
+         return Result.BLOCKED;
       }
+      if (!this.supportsMove(current) && (this.mover().isOnGround()
+            || !this.movementGate.test(current) || !LandAuthority.mayTraverse(this.bot, current)
+            || !WalkTerrain.clear(this.world, current) || !WalkTerrain.clear(this.world, current.up())
+            || this.combatOwner != null && (!CombatBoundary.safe(this.world, this.combatOwner, current) || !this.combatGate.test(current)))) {
+         this.reason = "terrain_or_land_denied";
+         return Result.BLOCKED;
+      }
+      if (this.point
+            ? (this.tolerantPoint ? arrived(current, this.target)
+               : this.supportsMove(this.target) && WorkProgress.near(this.mover().getX(), this.mover().getY(), this.mover().getZ(),
+                  this.target.getX() + 0.5, WalkTerrain.floorY(this.world, this.target), this.target.getZ() + 0.5))
+            : (this.targetFace == null ? reachable(this.bot, this.target)
+               : visibleFace(this.bot, this.target, this.targetFace, this.targetSide) != null)) {
+         this.reason = "arrived";
+         return Result.REACHED;
+      }
+      Vec3d position = this.mover().getPos();
+      if (this.watchdog.stalled(now, position.x, position.y, position.z)) return this.recover("stationary_200_ticks", true);
+      if (this.route == null) return this.recover("no_safe_waypoint", false);
+      if (this.steps == null) {
+         Routes.State state = this.route.step(32);
+         if (state == Routes.State.SEARCHING) { this.reason = "planning"; return Result.MOVING; }
+         if (state != Routes.State.FOUND) return this.recover(state.name().toLowerCase(java.util.Locale.ROOT), false);
+         this.steps = this.route.path();
+         this.next = !this.point && this.steps.size() == 1 ? 0 : 1;
+         this.movingSince = now;
+      }
+      if (this.next >= this.steps.size()) {
+         if (this.intermediate || this.detouring) {
+            this.detouring = false;
+            this.planRoute();
+            return Result.MOVING;
+         }
+         return this.recover("approach_not_reached", false);
+      }
+      if (now - this.movingSince > 50L) return this.recover("step_timeout", false);
+      BlockPos destination = block(this.steps.get(this.next).pos());
+      if (!this.supportsMove(destination)) return this.recover("step_terrain_or_land_denied", false);
+      // Recheck the step's swept headroom after planning, including chunk unloads.
+      BlockPos previous = block(this.steps.get(Math.max(0, this.next - 1)).pos());
+      if (!previous.equals(destination) && !WalkTerrain.stepClear(this.world, previous, destination))
+         return this.recover("step_headroom_denied", false);
+      Vec3d heading = new Vec3d(destination.getX() + 0.5, WalkTerrain.floorY(this.world, destination), destination.getZ() + 0.5);
+      if (WorkProgress.near(position.x, position.y, position.z, heading.x, heading.y, heading.z)) {
+         this.motion.stop(); this.next++; this.movingSince = now;
+         return Result.MOVING;
+      }
+      this.reason = this.detouring ? "unstick_backup" : this.intermediate ? "walking_segment" : "walking";
+      return this.motion.move(position, heading) ? Result.MOVING : this.recover("motion_unavailable", false);
    }
 
-   private WorkWalk.Result retryInteraction() {
-      if (!this.point
-         && this.interactionRetries < 3
-         && this.steps != null
-         && this.interactionStands.remove(this.steps.get(this.steps.size() - 1).pos())
-         && !this.interactionStands.isEmpty()) {
-         this.motion.stop();
-         this.interactionRetries++;
-         this.route = this.routeFrom(this.mover().getBlockPos(), this.interactionStands);
-         this.steps = null;
-         return WorkWalk.Result.MOVING;
-      } else {
-         return WorkWalk.Result.BLOCKED;
+   private Result recover(String cause, boolean force) {
+      this.motion.stop();
+      this.reason = cause;
+      boolean twice = this.watchdog.failed(this.target);
+      if (!this.point && !this.intermediate && !this.detouring && this.steps != null)
+         this.interactionStands.remove(this.steps.get(this.steps.size() - 1).pos());
+      if (!force && !twice && !this.detouring) {
+         this.planRoute();
+         return Result.MOVING;
       }
+      if (this.recoveries++ >= 3) { this.reason = "backup_exhausted:" + cause; return Result.BLOCKED; }
+      BlockPos from = this.currentCell();
+      Vec3d position = this.mover().getPos();
+      this.watchdog.progress(this.world.getTime(), position.x, position.y, position.z);
+      // A backup is a permitted detour, never a replacement interaction or a teleport.
+      List<Direction> headings = List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST);
+      for (int i = 0; i < 4; i++) {
+         Direction direction = headings.get((i + this.recoveries) % 4);
+         for (int dy = -1; dy <= 1; dy++) {
+            BlockPos backup = from.offset(direction, 2).up(dy);
+            if (!this.supportsMove(backup)) continue;
+            this.route = this.routeFrom(from, Set.of(node(backup).pos()));
+            this.steps = null; this.detouring = true;
+            this.reason = "unstick_backup:" + cause;
+            return Result.MOVING;
+         }
+      }
+      this.reason = "no_permitted_backup:" + cause;
+      return Result.BLOCKED;
    }
 
    BlockPos destination() { return target; }
@@ -318,23 +378,8 @@ final class WorkWalk {
       return new BlockPos(var0.x(), var0.y(), var0.z());
    }
 
-   private static boolean standable(ServerPlayerEntity var0, BlockPos var1) {
-      ServerWorld var2 = var0.getServerWorld();
-      BlockPos var3 = var1.down();
-      if (loaded(var2, var1) && loaded(var2, var1.up()) && loaded(var2, var3)) {
-         BlockState var4 = var2.getBlockState(var3);
-         return var2.getBlockState(var1).isAir()
-            && var2.getBlockState(var1.up()).isAir()
-            && var4.getFluidState().isEmpty()
-            && !var4.isOf(Blocks.MAGMA_BLOCK)
-            && !var4.isOf(Blocks.ICE)
-            && !var4.isOf(Blocks.PACKED_ICE)
-            && !var4.isOf(Blocks.BLUE_ICE)
-            && var4.isFullCube(var2, var3)
-            && LandAuthority.mayTraverse(var0, var1);
-      } else {
-         return false;
-      }
+   private static boolean standable(ServerPlayerEntity bot, BlockPos pos) {
+      return WalkTerrain.standable(bot.getServerWorld(), pos) && LandAuthority.mayTraverse(bot, pos);
    }
 
    private static Set<Routes.Pos> approachStands(ServerPlayerEntity var0, BlockPos var1) {
@@ -343,14 +388,13 @@ final class WorkWalk {
 
    private static Set<Routes.Pos> approachStands(ServerPlayerEntity var0, BlockPos var1, Vec3d var2, Direction var3) {
       ServerWorld var4 = var0.getServerWorld();
-      BlockPos var5 = var0.getBlockPos();
-      if (Math.abs((long)var1.getY() - var5.getY()) > 3L) {
+      if (!travelRange(var0, var1)) {
          return Set.of();
       } else {
-         HashSet var6 = new HashSet();
+         Set<Routes.Pos> var6 = new HashSet<>();
 
          for (BlockPos var7 : BlockPos.iterate(
-            new BlockPos(var1.getX() - 3, var5.getY() - 1, var1.getZ() - 3), new BlockPos(var1.getX() + 3, var5.getY() + 1, var1.getZ() + 3)
+            new BlockPos(var1.getX() - 3, var1.getY() - 3, var1.getZ() - 3), new BlockPos(var1.getX() + 3, var1.getY() + 2, var1.getZ() + 3)
          )) {
             if (standable(var0, var7)) {
                if (var3 != null) {
@@ -373,12 +417,12 @@ final class WorkWalk {
             }
          }
 
-         return Set.copyOf(var6);
+         return var6.stream().limit(64).collect(java.util.stream.Collectors.toSet());
       }
    }
 
    static boolean loaded(ServerWorld var0, BlockPos var1) {
-      return !var0.isOutOfHeightLimit(var1) && var0.getWorldBorder().contains(var1) && var0.getChunkManager().isChunkLoaded(var1.getX() >> 4, var1.getZ() >> 4);
+      return WalkTerrain.loaded(var0, var1);
    }
 
    static boolean loadedBetween(ServerWorld var0, BlockPos var1, BlockPos var2) {

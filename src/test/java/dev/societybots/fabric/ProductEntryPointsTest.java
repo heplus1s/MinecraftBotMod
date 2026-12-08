@@ -53,4 +53,26 @@ class ProductEntryPointsTest {
         for(var name:List.of("canCraftPickaxe","equip","safeCut")) assertTrue(calls(work,"stairMenu").stream().anyMatch(c->c.name.equals(name)),name);
         assertTrue(calls(work,"act").stream().anyMatch(c->c.name.equals("craftPickaxe")));
     }
+    @Test void autonomyWhyIsRegisteredAndOnlyAdminsCanUseIt() {
+        var dispatcher = new CommandDispatcher<ServerCommandSource>(); PackageSixCommands.register(dispatcher);
+        var why = dispatcher.getRoot().getChild("botmod").getChild("autonomy-why");
+        assertNotNull(why);
+        assertNotNull(why.getChild("bot").getCommand());
+        for (int level : new int[]{0, 1, 2, 4}) {
+            var source = new ServerCommandSource(net.minecraft.server.command.CommandOutput.DUMMY,
+                net.minecraft.util.math.Vec3d.ZERO, net.minecraft.util.math.Vec2f.ZERO, null,
+                level, "console", net.minecraft.text.Text.literal("console"), null, null);
+            assertEquals(level >= 2, why.canUse(source));
+        }
+    }
+    @Test void autonomyWhyReadsExistingSnapshotsWithoutDispatchingActions() throws Exception {
+        var read = calls(code("PackageSixCommands"), "autonomyWhy");
+        assertTrue(read.stream().anyMatch(c -> c.owner.endsWith("/IndependentAutonomy") && c.name.equals("diagnostic")));
+        assertTrue(read.stream().anyMatch(c -> c.owner.endsWith("/HiredStandby") && c.name.equals("diagnostic")));
+        assertTrue(read.stream().anyMatch(c -> c.owner.endsWith("/WorkObservation") && c.name.equals("movementInfo")));
+        for (String type : List.of("IndependentAutonomy", "HiredStandby", "WorkObservation")) {
+            var methods = calls(code(type), type.equals("WorkObservation") ? "movementInfo" : "diagnostic");
+            assertFalse(methods.stream().anyMatch(c -> List.of("computeIfAbsent", "put", "stop", "tick", "plan", "setBlockState", "save").contains(c.name)), type);
+        }
+    }
 }

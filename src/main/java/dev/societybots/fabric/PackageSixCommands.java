@@ -56,7 +56,20 @@ final class PackageSixCommands {
      .then(literal("on").then(argument("unit",EntityArgumentType.player())
       .then(argument("site",StringArgumentType.string()).executes(c->managed(c,true,true)))))
      .then(literal("off").then(argument("unit",EntityArgumentType.player()).executes(c->managed(c,true,false)))));
-   dispatcher.register(literal("botmod").then(homes).then(project).then(managed));
+   var why = literal("autonomy-why").requires(ResidentActors::canConfigure)
+    .then(argument("bot", StringArgumentType.string()).executes(c -> autonomyWhy(c.getSource(), StringArgumentType.getString(c, "bot"))));
+   dispatcher.register(literal("botmod").then(homes).then(project).then(managed).then(why));
+ }
+ static int autonomyWhy(net.minecraft.server.command.ServerCommandSource source, String name) {
+  var bot = source.getServer().getPlayerManager().getPlayer(name);
+  if (bot == null || !SocietyBotsMod.isRegisteredOrdinary(bot)) {
+   source.sendError(Text.literal("找不到在线正式 Bot：" + name)); return 0;
+  }
+  String decision = bot.getName().getString() + " " + IndependentAutonomy.diagnostic(bot);
+  String movement = HiredStandby.diagnostic(bot) + " " + WorkObservation.movementInfo(bot);
+  source.sendFeedback(() -> Text.literal(decision), false);
+  source.sendFeedback(() -> Text.literal(movement), false);
+  return 1;
  }
  private static int managed(com.mojang.brigadier.context.CommandContext<net.minecraft.server.command.ServerCommandSource> c,boolean leader,boolean on) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
   var owner=c.getSource().getPlayerOrThrow(); var id=EntityArgumentType.getEntity(c,"unit").getUuid();

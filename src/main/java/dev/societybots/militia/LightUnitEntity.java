@@ -11,6 +11,10 @@ import dev.societybots.fabric.LightWork;
 import dev.societybots.fabric.QuickWarOrders;
 import dev.societybots.fabric.VillageSettlements;
 import dev.societybots.fabric.WarSkirmishes;
+import dev.societybots.fabric.WalkTerrain;
+import dev.societybots.core.MovementWatchdog;
+import dev.societybots.core.Routes;
+import dev.societybots.core.WalkPlanning;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -93,6 +97,13 @@ public final class LightUnitEntity extends VillagerEntity {
    private net.minecraft.util.math.Vec3d observationStart;
    private boolean escorting;
    private boolean combatPath;
+   private final MovementWatchdog<BlockPos> movementWatchdog = new MovementWatchdog<>();
+   private BlockPos failedPathGoal;
+   private int avoidGoalUntil;
+   private BlockPos backupGoal;
+   private int backupUntil;
+   private int recoveryHeading;
+   private Path workPath;
 
    public LightUnitEntity(ServerWorld var1) {
       super(EntityType.VILLAGER, var1);
@@ -487,6 +498,7 @@ public final class LightUnitEntity extends VillagerEntity {
 
    @Override
    public void tick() {
+      if (this.getWorld() instanceof ServerWorld world) this.watchMovement(world);
       World var2;
       if ((var2 = this.getWorld()) instanceof ServerWorld) {
          ServerWorld var1 = (ServerWorld)var2;
@@ -736,9 +748,9 @@ public final class LightUnitEntity extends VillagerEntity {
          if (this.getNavigation().isIdle() && this.age >= this.nextPath && this.loadedCorridor(var1, var3, 8.0) && WorkerLand.pathBudget(var1)) {
             this.nextPath = this.age + 20;
             this.pathGoal = var3;
-            Path var10 = this.getNavigation().findPathTo(var3, 1);
+            Path var10 = this.farmApproachPath(var1, var3, 8.0);
             if (var10 != null) {
-               this.getNavigation().startMovingAlong(var10, 0.8);
+               this.startWalking(var10, 0.8);
             }
          }
 
@@ -831,7 +843,7 @@ public final class LightUnitEntity extends VillagerEntity {
 
    private boolean loadedCorridor(ServerWorld var1, BlockPos var2, double var3) {
       BlockPos var5 = this.getBlockPos();
-      if (!var2.isWithinDistance(this.getPos(), var3)) {
+      if (!WorkerLand.loaded(var1, var2) || !var2.isWithinDistance(this.getPos(), var3)) {
          return false;
       } else {
          for (int var6 = Math.min(var5.getX(), var2.getX()) >> 4; var6 <= Math.max(var5.getX(), var2.getX()) >> 4; var6++) {
@@ -1211,10 +1223,10 @@ public final class LightUnitEntity extends VillagerEntity {
       BlockPos goal = this.camp.add(this.random.nextInt(9) - 4, 0, this.random.nextInt(9) - 4);
       if (this.near(goal) || !WorkerLand.loaded(world, goal) || !LightUnitPopulation.safeGround(world, goal)
             || !permit.test(goal) || !this.loadedCorridor(world, goal, 12) || !WorkerLand.pathBudget(world)) return;
-      Path path = this.getNavigation().findPathTo(goal, 0);
+      Path path = this.walkPath(world, java.util.Set.of(goal));
       if (path == null || !path.reachesTarget() || !this.idlePathAllowed(world, path, permit)) return;
       this.idleGoal = goal; this.pathGoal = goal;
-      this.getNavigation().startMovingAlong(path, 0.65);
+      this.startWalking(path, 0.65);
    }
 
    private boolean idlePathAllowed(ServerWorld world, Path path, Predicate<BlockPos> permit) {
@@ -1454,6 +1466,92 @@ public final class LightUnitEntity extends VillagerEntity {
 
       this.pathGoal = null;
       this.idleGoal = null;
+      this.backupGoal = null;
+      this.workPath = null;
+      this.movementWatchdog.clear();
+   }
+
+   private void startWalking(Path path, double speed) {
+      this.workPath = path;
+      this.getNavigation().startMovingAlong(path, speed);
+   }
+
+   private BlockPos segmentGoal(BlockPos goal) {
+      BlockPos from = this.getBlockPos();
+      Routes.Pos next = WalkPlanning.segment(new Routes.Pos(from.getX(), from.getY(), from.getZ()),
+         new Routes.Pos(goal.getX(), goal.getY(), goal.getZ()));
+      return new BlockPos(next.x(), next.y(), next.z());
+   }
+
+   private boolean movementPermitted(ServerWorld world, BlockPos pos) {
+      if (this.combatPath || this.escorting) return CombatBoundary.safe(world, this.unitId(), pos);
+      var unit = LightUnitEconomy.unit(world.getServer(), this.unitId());
+      UUID owner = unit == null ? null : unit.owner();
+      if (owner != null && TerritoryTransferCleanup.fenced(world, owner, pos)) return false;
+      return this.kind == WorkerWork.Kind.HAUL && owner != null && owner.equals(this.haulOrderer)
+         ? this.haulPermit(world, owner, pos) : LandAuthority.mayTraverseLight(world, this.unitId(), pos);
+   }
+
+   private boolean safeNavigationPath(ServerWorld world, Path path) {
+      if (path == null || path.getEnd() == null || !path.reachesTarget()) return false;
+      BlockPos previous = path.getNodePos(Math.max(0, path.getCurrentNodeIndex() - 1));
+      for (int i = path.getCurrentNodeIndex(); i < path.getLength(); i++) {
+         BlockPos pos = path.getNodePos(i);
+         if (!WalkTerrain.standable(world, pos) || !this.movementPermitted(world, pos)
+               || !previous.equals(pos) && !WalkTerrain.stepClear(world, previous, pos)) return false;
+         previous = pos;
+      }
+      return true;
+   }
+
+   private void watchMovement(ServerWorld world) {
+      if (this.pathGoal == null) return;
+      if (WarSkirmishes.controlsLight(world, this.unitId()) || QuickWarOrders.controlsLight(world, this.unitId())) return;
+      Path ownedPath = this.getNavigation().getCurrentPath();
+      if (ownedPath != null && ownedPath != this.workPath) {
+         // Another controller owns motion now; discard only this work observer's stale goal.
+         this.pathGoal = null; this.idleGoal = null; this.backupGoal = null; this.workPath = null;
+         this.movementWatchdog.clear(); return;
+      }
+      if (this.backupGoal != null && (this.near(this.backupGoal) || this.age >= this.backupUntil)) {
+         this.getNavigation().stop(); this.backupGoal = null; this.nextPath = this.age;
+      }
+      Path path = this.getNavigation().getCurrentPath();
+      if (path != null && !path.isFinished() && !this.safeNavigationPath(world, path)) {
+         this.unstick(world, this.pathGoal, "terrain_or_land_denied"); return;
+      }
+      if (this.near(this.pathGoal)) { this.movementWatchdog.clear(); return; }
+      if (this.movementWatchdog.stalled(world.getTime(), this.getX(), this.getY(), this.getZ()))
+         this.unstick(world, this.pathGoal, "stationary_200_ticks");
+   }
+
+   private void unstick(ServerWorld world, BlockPos failed, String cause) {
+      this.getNavigation().stop();
+      this.backupGoal = null;
+      this.failedPathGoal = failed.toImmutable(); this.avoidGoalUntil = this.age + 200;
+      this.movementWatchdog.progress(world.getTime(), this.getX(), this.getY(), this.getZ());
+      dev.societybots.fabric.WorkObservation.movement(this, "RECOVERING", cause, failed);
+      this.nextIdle = this.age;
+      if (this.kind == WorkerWork.Kind.FARM) this.cell = (this.cell + 1) % 9;
+      int first = Math.floorMod(this.recoveryHeading++, 4);
+      for (int i = 0; i < 4; i++) {
+         var direction = net.minecraft.util.math.Direction.fromHorizontal((first + i) % 4);
+         for (int dy = -1; dy <= 1; dy++) {
+            BlockPos backup = this.getBlockPos().offset(direction, 2).up(dy);
+            if (!this.loadedCorridor(world, backup, 4) || !LightUnitPopulation.safeGround(world, backup)
+                  || !this.movementPermitted(world, backup) || !WorkerLand.pathBudget(world)) continue;
+            if (this.idleGoal != null && this.camp != null && !backup.isWithinDistance(this.camp, 6)) continue;
+            Path path = this.walkPath(world, java.util.Set.of(backup));
+            if (!this.safeNavigationPath(world, path)) continue;
+            this.backupGoal = backup; this.backupUntil = this.age + 80;
+            this.startWalking(path, 0.8);
+            return;
+         }
+      }
+      this.pathGoal = null; this.idleGoal = null;
+      this.state = WorkerWork.State.BLOCKED;
+      this.nextPath = this.age + 20;
+      dev.societybots.fabric.WorkObservation.movement(this, "BLOCKED", "no_permitted_backup:" + cause, failed);
    }
 
    private boolean near(BlockPos var1) {
@@ -1462,28 +1560,34 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean nearOrWalk(ServerWorld var1, BlockPos var2) {
-      return this.nearOrWalk(var1, var2, 26.0);
+      return this.nearOrWalk(var1, var2, 64.0);
    }
 
    private boolean nearOrWalk(ServerWorld var1, BlockPos var2, double var3) {
+      if (this.backupGoal != null) return false;
       if (this.near(var2)) {
          this.stopWalking();
          return true;
       } else {
          if (this.pathGoal != null && !this.pathGoal.equals(var2)) {
-            this.stopWalking();
+            this.getNavigation().stop();
+            this.pathGoal = null;
+            this.idleGoal = null;
          }
 
-         if (var2 != null && this.loadedCorridor(var1, var2, var3) && this.getNavigation().isIdle() && this.age >= this.nextPath && WorkerLand.pathBudget(var1)
+         if (var2 != null && !(var2.equals(this.failedPathGoal) && this.age < this.avoidGoalUntil)
+            && this.loadedCorridor(var1, var2, Math.min(64, var3)) && this.getNavigation().isIdle() && this.age >= this.nextPath && WorkerLand.pathBudget(var1)
             )
           {
             this.nextPath = this.age + 60;
             this.pathGoal = var2;
-            // Farm endpoints must satisfy the same +/-1 cube as near(), even at soil height.
-            Path var5 = this.kind == WorkerWork.Kind.FARM
-               ? this.farmApproachPath(var1, var2, var3) : this.getNavigation().findPathTo(var2, 1);
-            if (var5 != null) {
-               this.getNavigation().startMovingAlong(var5, 1.0);
+            BlockPos segment = segmentGoal(var2);
+            // All endpoints use safe stands, including containers and crops at soil height.
+            Path var5 = this.farmApproachPath(var1, segment, Math.min(64, var3));
+            if (var5 != null && this.safeNavigationPath(var1, var5)) {
+               this.startWalking(var5, 1.0);
+            } else if (this.movementWatchdog.failed(var2)) {
+               this.unstick(var1, var2, "same_target_failed_twice");
             }
          }
 
@@ -1495,17 +1599,50 @@ public final class LightUnitEntity extends VillagerEntity {
       java.util.Set<BlockPos> stands = new java.util.HashSet<>();
       for (BlockPos p : BlockPos.iterate(goal.add(-1, -1, -1), goal.add(1, 1, 1))) {
          if (this.loadedCorridor(world, p, range) && WorkerLand.loaded(world, p)
-               && WorkerLand.loaded(world, p.up()) && WorkerLand.permits(world, this.unitId(), p)
-               && world.getBlockState(p).getCollisionShape(world, p).isEmpty()
-               && world.getBlockState(p.up()).getCollisionShape(world, p.up()).isEmpty()) {
+               && this.movementPermitted(world, p) && LightUnitPopulation.safeGround(world, p)) {
             stands.add(p.toImmutable());
          }
       }
-      Path path = stands.isEmpty() ? null : this.getNavigation().findPathTo(stands, 0);
+      Path path = stands.isEmpty() ? null : this.walkPath(world, stands);
       if (path == null || path.getEnd() == null) return null;
       var end = path.getEnd();
       return dev.societybots.core.WorkProgress.arrived(end.x, end.y, end.z, goal.getX(), goal.getY(), goal.getZ())
          ? path : null;
+   }
+
+   /** Same loaded-cell graph as WorkWalk; vanilla navigation only executes the resulting steps. */
+   private Path walkPath(ServerWorld world, java.util.Set<BlockPos> goals) {
+      BlockPos from = BlockPos.ofFloored(this.getX(), this.getY() + 0.5, this.getZ());
+      java.util.Set<Routes.Pos> destinations = new java.util.HashSet<>();
+      for (BlockPos goal : goals) destinations.add(new Routes.Pos(goal.getX(), goal.getY(), goal.getZ()));
+      Routes.View view = new Routes.View() {
+         public boolean loaded(Routes.Pos p) { return WalkTerrain.loaded(world, new BlockPos(p.x(), p.y(), p.z())); }
+         public boolean permitted(Routes.Node node) {
+            Routes.Pos p = node.pos();
+            BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+            return Math.abs((long)p.x() - from.getX()) <= 12 && Math.abs((long)p.z() - from.getZ()) <= 12
+               && Math.abs((long)p.y() - from.getY()) <= 12 && WalkTerrain.standable(world, pos)
+               && movementPermitted(world, pos);
+         }
+         public List<Routes.Arc> observedEdges(Routes.Node node) {
+            BlockPos pos = new BlockPos(node.pos().x(), node.pos().y(), node.pos().z());
+            List<Routes.Arc> edges = new ArrayList<>();
+            for (var direction : net.minecraft.util.math.Direction.Type.HORIZONTAL) for (int dy = -1; dy <= 1; dy++) {
+               BlockPos to = pos.offset(direction).up(dy);
+               if (WalkTerrain.stepClear(world, pos, to))
+                  edges.add(new Routes.Arc(new Routes.Node(new Routes.Pos(to.getX(), to.getY(), to.getZ()), Routes.Mode.WALK), dy == 0 ? 1 : 2));
+            }
+            return edges;
+         }
+      };
+      Routes route = new Routes(view, new Routes.Node(new Routes.Pos(from.getX(), from.getY(), from.getZ()), Routes.Mode.WALK), destinations, 1024);
+      Routes.State result;
+      do { result = route.step(256); } while (result == Routes.State.SEARCHING);
+      if (result != Routes.State.FOUND) return null;
+      List<net.minecraft.entity.ai.pathing.PathNode> nodes = new ArrayList<>();
+      for (Routes.Node node : route.path()) nodes.add(new net.minecraft.entity.ai.pathing.PathNode(node.pos().x(), node.pos().y(), node.pos().z()));
+      var end = nodes.get(nodes.size() - 1);
+      return new Path(nodes, new BlockPos(end.x, end.y, end.z), true);
    }
 
    boolean assignWork(ServerWorld var1, WorkerWork.Kind var2, BlockPos var3, BlockPos var4) {

@@ -79,6 +79,11 @@ final class HiredStandby {
         var stand = stands == null ? null : stands.get(bot.getUuid());
         if (stand != null) stand.stop(); // retain the consumed one-approach session marker
     }
+    static String diagnostic(ServerPlayerEntity bot) {
+        var states = STATES.get(bot.getServer());
+        var stand = states == null ? null : states.get(bot.getUuid());
+        return stand == null ? "standby=inactive" : "standby=" + (stand.walk == null ? "holding" : "approaching") + " standby_target=" + stand.target;
+    }
     private static boolean busy(ServerPlayerEntity bot) {
         var server = bot.getServer(); var id = bot.getUuid();
         return AdvancedPriorities.level(bot) != dev.societybots.core.AdvancedArbitration.Level.HIRED_STANDBY

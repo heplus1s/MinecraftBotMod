@@ -13,8 +13,6 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BellBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.entity.LivingEntity;
@@ -24,7 +22,6 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
-import net.minecraft.util.math.Direction;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.WorldChunk;
 import org.slf4j.Logger;
@@ -169,25 +166,7 @@ final class LightUnitPopulation {
    }
 
    static boolean safeGround(ServerWorld var0, BlockPos var1) {
-      if (WorkerLand.loaded(var0, var1) && var0.getWorldBorder().contains(var1) && !var0.isOutOfHeightLimit(var1.up()) && !var0.isOutOfHeightLimit(var1.down())
-         )
-       {
-         BlockPos var2 = var1.down();
-         BlockState var3 = var0.getBlockState(var2);
-         return var0.getFluidState(var2).isEmpty()
-            && var0.getFluidState(var1).isEmpty()
-            && var0.getFluidState(var1.up()).isEmpty()
-            && var0.getBlockState(var1).isAir()
-            && var0.getBlockState(var1.up()).isAir()
-            && var3.isSideSolidFullSquare(var0, var2, Direction.UP)
-            && !var3.isOf(Blocks.MAGMA_BLOCK)
-            && !var3.isOf(Blocks.CACTUS)
-            && !var3.isOf(Blocks.CAMPFIRE)
-            && !var3.isOf(Blocks.SOUL_CAMPFIRE)
-            && !var3.isOf(Blocks.POWDER_SNOW);
-      } else {
-         return false;
-      }
+      return dev.societybots.fabric.WalkTerrain.standable(var0, var1);
    }
 
    private record Limits(int free, int total, int local) {
