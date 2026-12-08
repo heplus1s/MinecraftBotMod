@@ -84,6 +84,8 @@ public final class IndependentAutonomy {
         Item pendingOutput;
         int pendingSmelt;
         Skill skill;
+        UUID saleOwner;
+        UUID saleContract;
         SurvivalSkills.Result result;
         int skillDeadline;
         int harvested;
@@ -177,6 +179,38 @@ public final class IndependentAutonomy {
         return s == null ? null : s.result;
     }
 
+    /** Explicit cargo authority uses the same sell_at_shop atom and registered-counter walk. */
+    static SurvivalSkills.Result requestSale(ServerPlayerEntity owner,ServerPlayerEntity bot) {
+        int now=owner.getServer().getTicks();
+        var signed=bot==null?null:StaffEconomy.read(owner).civilianWork(bot.getUuid());
+        if(!LiveHiring.human(owner) || !owner.getServer().isOnThread() || signed==null
+                || !AdvancedPriorities.eligible(bot) || !bot.isAlive() || bot.getServerWorld()!=owner.getServerWorld()
+                || explicitOrder(bot) || AdvancedPriorities.survival(bot) || ResidentSurvival.blocksAutonomy(bot)
+                || bot.isUsingItem() || bot.hasVehicle())
+            return new SurvivalSkills.Result(Skill.SELL_AT_SHOP,Status.BLOCKED,"人员、合同或当前任务不可用，未派工。",now);
+        playerOrder(bot);
+        var sessions=SESSIONS.computeIfAbsent(bot.getServer(),unused->new HashMap<>());
+        var s=sessions.get(bot.getUuid());
+        if(s==null || s.bot!=bot || s.world!=bot.getServerWorld()) {
+            if(s!=null) s.retire();
+            s=new Session(bot); sessions.put(bot.getUuid(),s);
+        }
+        beginSkill(s,Skill.SELL_AT_SHOP,now);
+        s.saleOwner=owner.getUuid(); s.saleContract=signed.contract(); s.nextTrade=0;
+        s.gathered.clear();
+        for(Item item:java.util.List.of(Items.COAL,Items.RAW_IRON,Items.RAW_COPPER,Items.DIAMOND))
+            s.gathered.put(item,count(bot,item));
+        return new SurvivalSkills.Result(Skill.SELL_AT_SHOP,Status.RUNNING,"收到，我把背包矿石带去可交易的商店。",now);
+    }
+
+    private static boolean saleAuthorized(Session s) {
+        if(s==null || s.skill!=Skill.SELL_AT_SHOP || s.saleOwner==null) return false;
+        var owner=s.world.getServer().getPlayerManager().getPlayer(s.saleOwner);
+        if(owner==null || !owner.isAlive() || owner.getServerWorld()!=s.world) return false;
+        var signed=StaffEconomy.read(owner).civilianWork(s.bot.getUuid());
+        return signed!=null && signed.contract().equals(s.saleContract);
+    }
+
     private static void beginSkill(Session s, Skill skill, int now) {
         s.brain.interrupt(now);
         SocietyBotsMod.cancelSurvivalDecision(s.bot.getUuid());
@@ -197,6 +231,8 @@ public final class IndependentAutonomy {
                 while (s.recentBlocks.size() > 4) s.recentBlocks.removeFirst();
             }
         }
+        if(s.saleOwner!=null) s.gathered.clear();
+        s.saleOwner=null; s.saleContract=null;
         s.skill = null;
         s.tree.clear();
         s.stop();
@@ -337,7 +373,10 @@ public final class IndependentAutonomy {
         ServerWorld world = bot.getServerWorld();
         MinecraftServer server = world.getServer();
         UUID id = bot.getUuid();
-        return !AdvancedPriorities.autonomous(bot) || explicitOrder(bot)
+        var session=current(bot);
+        boolean orderedSale=saleAuthorized(session);
+        return session!=null && session.saleOwner!=null && !orderedSale
+                || !AdvancedPriorities.autonomous(bot) && !orderedSale || explicitOrder(bot)
                 || BlueprintProjects.explicitBusy(server, id) || ProfessionActions.busy(server, id)
                 || VillageSettlements.autonomousWalking(world, id)
                 || LiveHiring.negotiating(server, id) || ResidentSurvival.blocksAutonomy(bot)
@@ -395,6 +434,7 @@ public final class IndependentAutonomy {
             } else if (s.skill != null && now >= s.next) {
                 plan(s, now);
             }
+            if (!AdvancedPriorities.autonomous(bot)) continue;
             if (s.skill == null && s.job == null && s.drops == null && !s.brain.inFlight() && now >= s.nextCamp) {
                 s.nextCamp = now + 80;
                 if (campStep(s, now)) continue;
@@ -836,7 +876,8 @@ public final class IndependentAutonomy {
 
     private static boolean considerMarket(Session s, int now) {
         s.gathered.replaceAll((item, n) -> Math.min(n, count(s.bot, item)));
-        if (now < s.nextTrade || s.gathered.values().stream().noneMatch(n -> n >= MARKET_STOCK)) return false;
+        int minimum=s.saleOwner==null?MARKET_STOCK:1;
+        if (now < s.nextTrade || s.gathered.values().stream().noneMatch(n -> n >= minimum)) return false;
         if (!FabricLoader.getInstance().isModLoaded("shopmod")) {
             s.nextTrade = now + TRADE_INTERVAL;
             LOG.info("SB_SHOP bot={} status=SHOPMOD_ABSENT items=retained",s.bot.getName().getString());

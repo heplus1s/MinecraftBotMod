@@ -172,7 +172,7 @@ final class ChatOrderIntake {
         if(order.workers().isEmpty() || !snapshot.ready()) return false;
         var server=sender.getServer();
         if(order.workers().stream().anyMatch(id->!SocietyBotsMod.isRegisteredOrdinary(server.getPlayerManager().getPlayer(id)))) return false;
-        if(order.kind()==ChatWorkOrder.Kind.MINE_DIAMONDS || order.kind()==ChatWorkOrder.Kind.COLLECT_WOOD) {
+        if(ChatWorkOrder.gathering(order)) {
             return order.workers().stream().allMatch(id->snapshot.civilianWork(id)!=null);
         }
         var officer=snapshot.tables().military().get(0).member();
@@ -185,7 +185,8 @@ final class ChatOrderIntake {
                     ?"以你下令时的位置为起点，指定方向的是哪一片林地？"
                     :order.draft().bearing()==null?"你要我在哪个矿区挖？也可以说：从你脚下开始挖。":
                     "以你下令时的位置为起点，指定方向的是哪个矿区？";
-            case QUANTITY -> order.draft().kind()==ChatWorkOrder.Kind.COLLECT_WOOD?"共采多少根原木？":"共挖多少颗钻石？";
+            case QUANTITY -> order.draft().kind()==ChatWorkOrder.Kind.COLLECT_WOOD?"共采多少根原木？":
+                    order.draft().kind()==ChatWorkOrder.Kind.MINE_IRON?"共采多少块粗铁？":"共挖多少颗钻石？";
             case WAREHOUSE -> "收齐后放进哪个箱子？";
             case BEARING -> "从你下令的位置，朝哪个方向侦察？";
             case MARKER -> "要清理的是哪一个已标记的目标？";

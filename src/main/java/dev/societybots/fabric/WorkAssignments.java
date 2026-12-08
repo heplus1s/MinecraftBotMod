@@ -247,7 +247,7 @@ final class WorkAssignments {
             w.idle++; w.record(w.cargo>0?"存货无法送达，请检查箱子、路线或领地。":"附近无可见目标，或工具、路线、领地权限不可用。");
             return true;
         }
-        if(g.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS) {
+        if(g.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS || g.draft().kind()==ChatWorkOrder.Kind.MINE_IRON) {
             w.attempts++;
             act(w,choices.values().iterator().next());
             return true;
@@ -317,7 +317,7 @@ final class WorkAssignments {
         for(var target:candidates.stream().limit(4).toList()) {
             int slot=tool(w,target.state());
             if(slot<0) {
-                if(g.draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS && !options.containsKey("craft_tool")
+                if(g.draft().kind()!=ChatWorkOrder.Kind.COLLECT_WOOD && !options.containsKey("craft_tool")
                         && LiveWork.canCraftPickaxe(w.bot,target.state()))
                     options.put("craft_tool",new Action("craft","在附近工作台用现有材料合成适用的镐",target,-1,List.of()));
                 continue;
@@ -431,7 +431,7 @@ final class WorkAssignments {
     }
 
     private static void trace(Worker w,String step) {
-        if (w.group().draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS)
+        if (w.group().draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS || w.group().draft().kind()==ChatWorkOrder.Kind.MINE_IRON)
             ProfessionTrace.step(w.bot,dev.societybots.core.BotOccupation.Profession.MINER,step);
     }
     private static void act(Worker w,Action action) {
@@ -573,7 +573,7 @@ final class WorkAssignments {
         var p=target.position(); var world=w.group().world();
         return workCovers(w,p) && WorkWalk.reachable(w.bot,p) && mayBreak(w,p)
                 && (resourceBlock(w.group().draft().kind(),target.state()) || excavation(w,p,target.state()))
-                && (w.group().draft().kind()!=ChatWorkOrder.Kind.MINE_DIAMONDS || safeCut(w,p))
+                && (w.group().draft().kind()==ChatWorkOrder.Kind.COLLECT_WOOD || safeCut(w,p))
                 && world.getBlockState(p).equals(target.state());
     }
     private static boolean occupied(Worker w,BlockPos p) {
@@ -598,16 +598,20 @@ final class WorkAssignments {
     }
     private static boolean resourceBlock(ChatWorkOrder.Kind kind,BlockState state) {
         return kind==ChatWorkOrder.Kind.MINE_DIAMONDS ? state.isOf(Blocks.DIAMOND_ORE) || state.isOf(Blocks.DEEPSLATE_DIAMOND_ORE)
+                :kind==ChatWorkOrder.Kind.MINE_IRON ? state.isOf(Blocks.IRON_ORE) || state.isOf(Blocks.DEEPSLATE_IRON_ORE)
                 :state.isIn(BlockTags.LOGS);
     }
     private static boolean resourceItem(Worker w,ItemStack stack) {
-        return w.group().draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS?stack.isOf(Items.DIAMOND):stack.isIn(ItemTags.LOGS);
+        return w.group().draft().kind()==ChatWorkOrder.Kind.MINE_DIAMONDS?stack.isOf(Items.DIAMOND):
+                w.group().draft().kind()==ChatWorkOrder.Kind.MINE_IRON?stack.isOf(Items.RAW_IRON) || stack.isOf(Items.IRON_ORE)
+                        || stack.isOf(Items.DEEPSLATE_IRON_ORE):stack.isIn(ItemTags.LOGS);
     }
     private static boolean suitable(Worker w,ItemStack tool,BlockState block) {
         if(tool.isDamageable() && tool.getDamage()>=tool.getMaxDamage()-1) return false;
         if(w.group().draft().kind()==ChatWorkOrder.Kind.COLLECT_WOOD)
             return tool.isEmpty() || tool.getItem() instanceof net.minecraft.item.AxeItem;
-        return ironTool(tool) && tool.isSuitableFor(block);
+        return (w.group().draft().kind()==ChatWorkOrder.Kind.MINE_IRON
+                ?tool.getItem() instanceof net.minecraft.item.PickaxeItem:ironTool(tool)) && tool.isSuitableFor(block);
     }
     private static int tool(Worker w,BlockState block) {
         if(suitable(w,w.bot.getMainHandStack(),block)) return w.bot.getInventory().selectedSlot;

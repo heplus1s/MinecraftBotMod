@@ -1660,6 +1660,11 @@ public final class LightUnitEntity extends VillagerEntity {
    public long beginTaskUtterance() { return this.ownerTasks.beginUtterance(); }
    public long taskRevision() { return this.ownerTasks.revision(); }
 
+   boolean idleForOwnerTask() {
+      return this.kind == WorkerWork.Kind.IDLE && this.state == WorkerWork.State.IDLE && !this.busyCargo()
+            && (this.ownerTasks.active() == null || this.ownerTasks.active() == dev.societybots.core.LightTaskOrders.Task.STOP);
+   }
+
    private void clearOwnerTask() {
       this.ownerTasks.cancel();
       this.taskOwner = null;

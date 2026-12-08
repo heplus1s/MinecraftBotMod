@@ -114,8 +114,16 @@ final class CraftProfessions {
     }
 
     static boolean supports(Profession profession,String variant) {
+        if(profession==Profession.TOOLSMITH && dev.societybots.core.ProfessionOrderText.SMELT_IRON.equals(variant)) return true;
         return profession!=null && CATALOG.containsKey(profession) && variant!=null && (variant.isEmpty()
                 || CATALOG.get(profession).stream().anyMatch(spec->matches(spec,variant)));
+    }
+
+    static Optional<ProfessionActions.Action> choose(ServerPlayerEntity bot,WorkSites.Pin area,
+                                                      Profession profession,String variant,SmeltingProfession.State smelting) {
+        if(profession==Profession.TOOLSMITH && dev.societybots.core.ProfessionOrderText.SMELT_IRON.equals(variant))
+            return SmeltingProfession.choose(bot,area,smelting);
+        return choose(bot,area,profession,variant);
     }
 
     static Optional<ProfessionActions.Action> choose(ServerPlayerEntity bot,WorkSites.Pin area,
@@ -244,6 +252,7 @@ final class CraftProfessions {
         return first==null?null:new Need(first,missing);
     }
     static String blocker(ServerPlayerEntity bot,WorkSites.Pin area,Profession job,String variant) {
+        if(dev.societybots.core.ProfessionOrderText.SMELT_IRON.equals(variant)) return "请检查工区内空熔炉、背包粗铁、燃料和铁锭空位";
         var spec=requested(job,variant);
         if(spec==null) return "需要指定支持的具体配方";
         var missing=need(bot,spec);

@@ -23,11 +23,11 @@ public final class InstructionRouteAssertions {
     }
     public static void calls(String type,String method,String owner,String name) throws Exception {
         assertTrue(code(type,method).stream().anyMatch(i->i instanceof MethodInsnNode call
-                && call.owner.equals("dev/societybots/"+owner) && call.name.equals(name)),type+"."+method+" -> "+owner+"."+name);
+                && call.owner.equals(owner.startsWith("net/")?owner:"dev/societybots/"+owner) && call.name.equals(name)),type+"."+method+" -> "+owner+"."+name);
     }
     public static void field(String type,String method,String owner,String name) throws Exception {
         assertTrue(code(type,method).stream().anyMatch(i->i instanceof FieldInsnNode f
-                && f.owner.equals("dev/societybots/"+owner) && f.name.equals(name)),name);
+                && f.owner.equals(owner.startsWith("net/")?owner:"dev/societybots/"+owner) && f.name.equals(name)),name);
     }
     /** Read the live recipe registrations, including their owning profession, without bootstrapping Items. */
     public static Profession recipeProfession(String variant) throws Exception {

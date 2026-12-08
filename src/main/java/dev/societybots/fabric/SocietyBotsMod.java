@@ -95,7 +95,7 @@ public final class SocietyBotsMod implements ModInitializer {
             && StaffEconomy.read(e.getKey()).signed().containsKey(bot.getUuid()));
    }
    private static final Set<String> CIVILIAN_ORDER_VERBS = Set.of("加工", "开垦", "播种", "收割", "种地", "钓鱼", "剪羊毛", "喂养", "繁殖");
-   private static final Pattern WORK_CUE = Pattern.compile("帮我|给我|麻烦|请|去|做|制作|合成|加工|种|耕|钓鱼|剪羊毛|喂养|繁殖|收割|开垦|清理");
+   private static final Pattern WORK_CUE = Pattern.compile("帮我|给我|麻烦|请|去|做|制作|合成|加工|烧成|种|耕|钓鱼|剪羊毛|喂|繁殖|收割|开垦|清理");
 
    private static int modelParallelism() {
       String var0 = System.getenv("SOCIETYBOTS_MODEL_PARALLEL");
@@ -1101,9 +1101,9 @@ public final class SocietyBotsMod implements ModInitializer {
       IndependentAutonomy.playerOrder(bot);
       var body = request(96);
       body.getAsJsonObject("options").addProperty("temperature", 0);
-      body.add("format", JsonParser.parseString("{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"intent\":{\"enum\":[\"MINE_DIAMONDS\",\"COLLECT_WOOD\",\"unknown\"]},\"site\":{\"type\":\"string\"}},\"required\":[\"target\",\"intent\",\"site\"],\"additionalProperties\":false}"));
+      body.add("format", JsonParser.parseString("{\"type\":\"object\",\"properties\":{\"target\":{\"type\":\"string\"},\"intent\":{\"enum\":[\"MINE_DIAMONDS\",\"MINE_IRON\",\"COLLECT_WOOD\",\"unknown\"]},\"site\":{\"type\":\"string\"}},\"required\":[\"target\",\"intent\",\"site\"],\"additionalProperties\":false}"));
       turn(body.getAsJsonArray("messages"), "system", "提取 Minecraft 玩家本轮采集命令，只输出 JSON。target 必须是玩家实际点名的在线 Bot："
-            + String.join("、", address.names()) + "。intent 只选挖钻石 MINE_DIAMONDS、采木 COLLECT_WOOD；其他 unknown。"
+            + String.join("、", address.names()) + "。intent 只选挖钻石 MINE_DIAMONDS、挖铁矿 MINE_IRON、采木 COLLECT_WOOD；其他 unknown。"
             + "site 照抄实际地点，不带去/在；从你脚下用 @bot_feet，没说地点留空。不要执行、补造地点或权限。");
       turn(body.getAsJsonArray("messages"), "user", text);
       var submitted = LANES.submit(bot.getUuid(), ModelLanes.Lane.ACTION, () -> call(body));
@@ -1128,6 +1128,7 @@ public final class SocietyBotsMod implements ModInitializer {
       if (var1 != null
          && var0.getServerWorld() == var1.getServerWorld()
          && isRegisteredOrdinary(var1)
+         && !dev.societybots.core.OrderLanguage.unsafeRequest(var2)
          && !var2.endsWith("？")
          && !var2.endsWith("?")
          && !var2.matches(".*(?:怎么|为什么|是什么|能不能说|假如|不要|别去|先别|不许|不必|禁止|/).*")

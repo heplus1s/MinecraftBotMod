@@ -29,8 +29,10 @@ public final class ChatOrderProposal {
     }
     private static ChatWorkOrder.Kind intent(String body) {
         boolean mining=body.contains("钻石") && body.matches(".*(?:挖|采|弄|整).*");
+        boolean iron=body.contains("铁矿") && body.matches(".*(?:挖|采|弄|整).*");
         boolean wood=body.matches(".*(?:木头|原木|树).*") && body.matches(".*(?:砍|采|弄|整).*");
-        return mining==wood?null:mining?ChatWorkOrder.Kind.MINE_DIAMONDS:ChatWorkOrder.Kind.COLLECT_WOOD;
+        if((mining?1:0)+(iron?1:0)+(wood?1:0)!=1) return null;
+        return mining?ChatWorkOrder.Kind.MINE_DIAMONDS:iron?ChatWorkOrder.Kind.MINE_IRON:ChatWorkOrder.Kind.COLLECT_WOOD;
     }
     public static boolean eligible(String raw,Map<String,UUID> names) {
         var address=Mentions.address(raw,names.keySet());

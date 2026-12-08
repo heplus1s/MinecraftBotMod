@@ -16,7 +16,7 @@ public final class ChatWorkOrder {
             "^(?:麻烦|请|帮我)?(?:你(?:们)?(?:去|到|在|把)?|去|到|在|把|给我|帮我)?\\s*"
             +"(?:(?!怎么|可以吗|为什么|有没有).){0,48}?(?:挖|采集|砍|运送|搬运|建造|放置|侦察|清理)"
             +"(?:(?!是什么|怎么|为什么).){1,48}$");
-    private static final Pattern MINE=Pattern.compile("^(?:请)?(?:(?:去|到|在)\\s*([\\p{L}\\p{N}_-]{1,24}?)\\s*)?(?:给我)?挖钻石"
+    private static final Pattern MINE=Pattern.compile("^(?:请)?(?:(?:去|到|在)\\s*([\\p{L}\\p{N}_-]{1,24}?)\\s*)?(?:给我)?挖(钻石|铁矿)"
             +"(?:[，, ]*(?:挖到|共挖|目标)\\s*([1-9][0-9]{0,2})\\s*颗?(?:就停)?)?"
             +"(?:[，, ]*(?:放进|送到|交到)\\s*([\\p{L}\\p{N}_-]{1,24}))?[。！!]?$");
     private static final Pattern SCOUT=Pattern.compile("^(?:请)?侦察\\s*(?:(东北|东南|西南|西北|东|南|西|北)(?:方向)?(?:的)?)?(前哨站|敌对据点)[。！!]?$");
@@ -36,7 +36,7 @@ public final class ChatWorkOrder {
     public static boolean underFoot(String text) {
         return text!=null && UNDER_FOOT.matcher(text.strip().replaceFirst("[。！!，,；;]+$", "").strip()).matches();
     }
-    public enum Kind { MINE_DIAMONDS, COLLECT_WOOD, SCOUT, CLEAR }
+    public enum Kind { MINE_DIAMONDS, MINE_IRON, COLLECT_WOOD, SCOUT, CLEAR }
     public enum SiteKind { OUTPOST, HOSTILE_SITE }
     public enum Bearing { N, NE, E, SE, S, SW, W, NW }
     public record Draft(List<UUID> workers,Kind kind,String areaOrMarker,Integer quota,String warehouse,
@@ -49,7 +49,7 @@ public final class ChatWorkOrder {
         public enum Missing { AREA, QUANTITY, WAREHOUSE, BEARING, MARKER }
         public Optional<Missing> missing() {
             return Optional.ofNullable(switch(kind) {
-                case MINE_DIAMONDS,COLLECT_WOOD -> areaOrMarker==null?Missing.AREA:
+                case MINE_DIAMONDS,MINE_IRON,COLLECT_WOOD -> areaOrMarker==null?Missing.AREA:
                         quota==null?Missing.QUANTITY:warehouse==null && !asManyAsPossible?Missing.WAREHOUSE:null;
                 case SCOUT -> bearing==null?Missing.BEARING:null;
                 case CLEAR -> areaOrMarker==null?Missing.MARKER:null;
@@ -130,13 +130,13 @@ public final class ChatWorkOrder {
         boolean asMany=phrase.contains("挖尽可能多的钻石");
         var mining=MINE.matcher(phrase.replace("挖尽可能多的钻石","挖钻石"));
         if(mining.matches()) {
-            Integer count=mining.group(2)==null?(asMany?Integer.valueOf(AS_MANY_CAP):null):Integer.valueOf(mining.group(2));
+            Integer count=mining.group(3)==null?(asMany?Integer.valueOf(AS_MANY_CAP):null):Integer.valueOf(mining.group(3));
             if(count!=null && count>256) return Optional.empty();
             String label=mining.group(1);
             var directionOnly=label==null?null:DIRECTIONAL_AREA.matcher(label);
             Bearing bearing=directionOnly!=null && directionOnly.matches()?direction(directionOnly.group(1)):null;
-            return Optional.of(new Draft(List.copyOf(workers),Kind.MINE_DIAMONDS,feet!=null?feet:bearing==null?label:null,
-                    count,mining.group(3),null,bearing,asMany));
+            return Optional.of(new Draft(List.copyOf(workers),"铁矿".equals(mining.group(2))?Kind.MINE_IRON:Kind.MINE_DIAMONDS,
+                    feet!=null?feet:bearing==null?label:null,count,mining.group(4),null,bearing,asMany));
         }
         if(phrase.matches("(?:采集木头|采集原木|砍木头|砍原木|砍树)[.!]?"))
             return Optional.of(new Draft(workers,Kind.COLLECT_WOOD,feet,null,null,null,null));
@@ -162,7 +162,7 @@ public final class ChatWorkOrder {
         return Optional.empty();
     }
     public static boolean gathering(Draft draft) {
-        return draft.kind()==Kind.MINE_DIAMONDS || draft.kind()==Kind.COLLECT_WOOD;
+        return draft.kind()==Kind.MINE_DIAMONDS || draft.kind()==Kind.MINE_IRON || draft.kind()==Kind.COLLECT_WOOD;
     }
     /** Optional quota/depot defaults allow a bounded real job to start in one turn. */
     public static Draft readyToStart(Draft draft) {

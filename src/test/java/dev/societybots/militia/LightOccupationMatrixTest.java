@@ -64,6 +64,29 @@ class LightOccupationMatrixTest {
         calls("fabric/QuickWarOrders","dispatch","fabric/QuickWarOrders","change");
         calls("fabric/QuickWarOrders","change","core/QuickWarOrder$State","apply");
     }
+    @Test void row12VerbatimSlashListExpandsToLightGuardOrders() throws Exception {
+        String sample="全军 跟随 / 坚守 / 停火 / 撤退";
+        var actions=List.of(QuickWarOrder.Action.FOLLOW,QuickWarOrder.Action.HOLD,QuickWarOrder.Action.CEASEFIRE,QuickWarOrder.Action.WITHDRAW);
+        var alternatives=sample.substring("全军 ".length()).split(" / ");
+        assertEquals(actions.size(),alternatives.length);
+        for(int i=0;i<alternatives.length;i++) row12LightGuardsUseMilitaryGroupExecutor("全军 "+alternatives[i],actions.get(i));
+    }
+    @Test void stewardOnlyDispatchesIdleWorkersOwnedByTheSpeaker() throws Exception {
+        var mine=worker(named,owner);
+        assertTrue(LightStewardDispatch.eligible(mine,owner,true));
+        assertFalse(LightStewardDispatch.eligible(mine,owner,false));
+        assertFalse(LightStewardDispatch.eligible(worker(selected,UUID.randomUUID()),owner,true));
+        assertFalse(LightStewardDispatch.eligible(null,owner,true));
+        var neutral=new LightUnitLedger.Unit(UUID.randomUUID(),null,UUID.randomUUID(),LightUnitLedger.Kind.WORKER,0,
+                false,0,0,false,null,LightUnitRecord.OWNED.change(LightUnitRecord.Status.FREE_CIVILIAN,null,0),LightUnitLedger.Funding.HOUSEHOLD);
+        assertFalse(LightStewardDispatch.eligible(neutral,owner,true));
+        var botOwned=new LightUnitLedger.Unit(UUID.randomUUID(),owner,UUID.randomUUID(),LightUnitLedger.Kind.WORKER,20000,
+                false,0,0,false,null,LightUnitRecord.OWNED,LightUnitLedger.Funding.PERSONAL_BOT);
+        assertFalse(LightStewardDispatch.eligible(botOwned,owner,true));
+        calls("militia/LightStewardDispatch","eligible","militia/LightEmployeeControl","taskAuthorized");
+        calls("militia/LightUnitEntity","assignOwnerTask","militia/LightEmployeeControl","taskAuthorized");
+        calls("militia/LightStewardDispatch","dispatch","fabric/LightWork","ownerWorksite");
+    }
     @ParameterizedTest @CsvSource({"过来跟我走,FOLLOW","在这里集合,RALLY","去砍周围的树,CHOP","采集浆果,GATHER",
             "在这里种田,FARM","把箱子里的东西搬过去,HAUL","停工,STOP"})
     void personalNameOverridesDifferentRightClickSelectionAndFeedsSevenTasks(String sample,LightTaskOrders.Task task) throws Exception {

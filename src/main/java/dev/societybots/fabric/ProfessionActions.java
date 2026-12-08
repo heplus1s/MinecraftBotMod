@@ -303,6 +303,27 @@ final class ProfessionActions {
             if (var13.isPresent()) {
                ProfessionOrderText.Request var6 = (ProfessionOrderText.Request)var13.orElseThrow();
                String var7 = var6.verb();
+               if (var7.equals("派工")) {
+                  say(var0, dispatchLightWorkers(var0, var6));
+                  return true;
+               }
+               if (var7.equals("卖货")) {
+                  var seller=var0.getServer().getPlayerManager().getPlayer(var6.bot());
+                  say(var0, IndependentAutonomy.requestSale(var0,seller).reason());
+                  return true;
+               }
+               if (var6.allInventory()) {
+                  var bot=var0.getServer().getPlayerManager().getPlayer(var6.bot());
+                  if (bot==null || member(var0,bot.getUuid())==null || !ProfessionOrderText.SMELT_IRON.equals(var6.variant())) {
+                     say(var0,"需要在线且有你签约的普通雇员。未派工。"); return true;
+                  }
+                  int quantity=SmeltingProfession.inventoryQuantity(bot);
+                  if(quantity==0) { say(var0,"背包里没有可烧炼的粗铁。未派工。"); return true; }
+                  var start=ResidentCamp.safeHome(bot);
+                  say(var0,planAt(var0,var6.bot(),BotOccupation.Profession.TOOLSMITH,"临时工区",quantity,
+                        var6.variant(),"",false,true,start==null?bot.getBlockPos():start));
+                  return true;
+               }
                if (var7.equals("搬运")) {
                   if (var6.quantity() == 0 || var6.variant().isEmpty()) {
                      say(var0, "要搬哪种物品、多少件？请登记取货箱，再说物品、件数和目的箱「" + var6.destination() + "」。暂未派工。");
@@ -365,6 +386,35 @@ final class ProfessionActions {
       }
    }
 
+   private static String dispatchLightWorkers(ServerPlayerEntity owner,ProfessionOrderText.Request request) {
+      var steward=owner.getServer().getPlayerManager().getPlayer(request.bot());
+      var role=steward==null?null:ManagedEmployees.leader(owner,steward.getUuid());
+      if(role==null || role.profession()!=BotOccupation.Profession.HOUSEHOLD_STEWARD
+            || SocietyBotsMod.ordinaryStamp(steward)==null || steward.getServerWorld()!=owner.getServerWorld()
+            || member(owner,steward.getUuid())==null) return "需要你当前任命且在线的家庭管家。未派工。";
+      var task=ProfessionOrderText.stewardTask(request);
+      if(task.isEmpty()) return "请指定已登记的农田。未派工。";
+      try {
+         var site=WorkSites.get(owner,WorkSites.Kind.AREA,request.destination());
+         if(!validPin(owner.getServerWorld(),site)) return "请先登记农田工区，并确保区块已加载。未派工。";
+         net.minecraft.util.math.BlockPos farm=null;
+         for(var p:BlockPos.iterate(site.position().add(-site.radius(),-4,-site.radius()),site.position().add(site.radius(),4,site.radius()))) {
+            if(site.covers(p) && WorkWalk.loaded(owner.getServerWorld(),p)
+                  && owner.getServerWorld().getBlockState(p).isOf(net.minecraft.block.Blocks.FARMLAND)
+                  && LightWork.ownerWorksite(owner.getServerWorld(),owner.getUuid(),p)) { farm=p.toImmutable(); break; }
+         }
+         if(farm==null) return "登记工区内没有可用的自有农田。未派工。";
+         IndependentAutonomy.playerOrder(steward);
+         int assigned=dev.societybots.militia.LightStewardDispatch.dispatch(owner,task.orElseThrow(),farm);
+         return "已由管家安排 "+assigned+" 名直属空闲轻量工人去「"+request.destination()+"」种田。";
+      } catch(IOException|IllegalArgumentException unavailable) { return "无法读取农田工区。未派工。"; }
+   }
+
+   static boolean smelterInUse(ServerWorld world,net.minecraft.block.entity.FurnaceBlockEntity furnace) {
+      var state=STATES.get(world.getServer());
+      return state!=null && state.jobs.values().stream().anyMatch(job->job.order.world()==world && job.smelting.furnace==furnace);
+   }
+
    static void modelOrder(ServerPlayerEntity var0, String var1, String var2, String var3, int var4, String var5, BlockPos var6) {
       ServerPlayerEntity var7 = var0.getServer().getPlayerManager().getPlayer(var1);
       StaffEconomy.SignedWorker var8 = var7 == null ? null : member(var0, var7.getUuid());
@@ -389,6 +439,7 @@ final class ProfessionActions {
    }
 
    static BotOccupation.Profession actionFor(String var0, String var1, BotOccupation.Profession var2) {
+      if ("烧炼".equals(var0) && ProfessionOrderText.SMELT_IRON.equals(var1)) return BotOccupation.Profession.TOOLSMITH;
       if (var0 == null) {
          return null;
       } else {
@@ -562,6 +613,10 @@ final class ProfessionActions {
       return planAt(var0, var1, var2, var3, var4, var5, var6, var7, var8, null);
    }
 
+   static int quantityLimit(String variant) {
+      return ProfessionOrderText.SMELT_IRON.equals(variant)?36*64:64;
+   }
+
    private static String planAt(
       ServerPlayerEntity var0,
       String var1,
@@ -581,7 +636,8 @@ final class ProfessionActions {
       }
 
       boolean var11 = var9 != null;
-      if (LiveHiring.human(var0) && WorkSites.validLabel(var3) && var4 >= 1 && var4 <= 64 && var5 != null && var5.length() <= 64 && var6 != null) {
+      if (LiveHiring.human(var0) && WorkSites.validLabel(var3) && var4 >= 1
+            && var4 <= quantityLimit(var5) && var5 != null && var5.length() <= 64 && var6 != null) {
          MinecraftServer var12 = var0.getServer();
          ServerPlayerEntity var13 = var12.getPlayerManager().getPlayer(var1);
          ResidentAuthority.Stamp var14 = SocietyBotsMod.ordinaryStamp(var13);
@@ -762,7 +818,7 @@ final class ProfessionActions {
       ServerPlayerEntity var3 = var1.owner();
       ProfessionActions.Job var4 = new ProfessionActions.Job(var1);
       var4.routine = var2;
-      var4.deadline = var1.world().getTime() + 96000L;
+      var4.deadline = var1.world().getTime() + (ProfessionOrderText.SMELT_IRON.equals(var1.variant())?96000L+240L*var1.quantity():96000L);
       if (!authorized(var4)) {
          return "人员、工区或授权已变化，不执行。";
       } else {
@@ -932,7 +988,7 @@ final class ProfessionActions {
 
                if (var0.waiting || var4 < var0.next) {
                   return true;
-               } else if (var0.failed < 4 && var0.attempts < 256) {
+               } else if (var0.failed < 4 && var0.attempts < (ProfessionOrderText.SMELT_IRON.equals(var1.variant())?256+20*var1.quantity():256)) {
                   Optional var13 = choose(var0);
                   if (var13.isEmpty()) {
                      if (!var1.area().covers(var2.getBlockPos()) && !var0.logistics()) {
@@ -1075,7 +1131,8 @@ final class ProfessionActions {
 
       return switch (var1.profession()) {
          case FARMER -> FarmProfession.choose(var1.bot(), var1.area(), var1.variant());
-         case FISHERMAN, SHEPHERD -> AnimalProfessions.choose(var1.bot(), var1.area(), var1.profession(), var1.variant());
+         case FISHERMAN, SHEPHERD -> AnimalProfessions.choose(var1.bot(), var1.area(), var1.profession(),
+               ProfessionOrderText.husbandryStep(var1.variant(),var0.done()));
          case TRANSPORTER, CLERK, HOUSEHOLD_STEWARD -> LogisticsProfessions.choose(
             var1.owner(),
             var1.bot(),
@@ -1094,7 +1151,8 @@ final class ProfessionActions {
             }
          );
          default -> {
-            Optional var2 = CraftProfessions.choose(var1.bot(), var1.area(), var1.profession(), var1.variant());
+            Optional var2 = CraftProfessions.choose(var1.bot(), var1.area(), var1.profession(), var1.variant(),var0.smelting);
+            if(ProfessionOrderText.SMELT_IRON.equals(var1.variant())) yield var2;
             if (var2.isPresent()) {
                yield var2;
             } else {
@@ -1249,6 +1307,7 @@ final class ProfessionActions {
    private static final class Job {
       final ProfessionActions.Draft order;
       final LogisticsProfessions.Session transit = new LogisticsProfessions.Session();
+      final SmeltingProfession.State smelting = new SmeltingProfession.State();
       int performed;
       int failed;
       int attempts;
