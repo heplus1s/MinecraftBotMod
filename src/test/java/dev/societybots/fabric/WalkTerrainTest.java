@@ -9,6 +9,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Geometry and adapter checks without bootstrapping a Minecraft world or registry. */
 class WalkTerrainTest {
+    @Test void generatedPathsCarryVanillaWalkableNodeMetadata() throws Exception {
+        var instructions = code("militia/LightUnitEntity").methods.stream().filter(m -> m.name.equals("walkPath"))
+            .findFirst().orElseThrow().instructions.toArray();
+        assertTrue(Arrays.stream(instructions).anyMatch(i -> i instanceof FieldInsnNode field
+            && field.owner.endsWith("/PathNodeType") && field.name.equals("WALKABLE")));
+        assertTrue(Arrays.stream(instructions).anyMatch(i -> i instanceof FieldInsnNode field
+            && field.owner.endsWith("/PathNode") && field.name.equals("type") && field.getOpcode() == org.objectweb.asm.Opcodes.PUTFIELD));
+    }
     @Test void realSurfaceHeightBoundsSlabToBlockTransitions() {
         assertTrue(WalkTerrain.stepHeight(64, 65));
         assertTrue(WalkTerrain.stepHeight(65, 64));

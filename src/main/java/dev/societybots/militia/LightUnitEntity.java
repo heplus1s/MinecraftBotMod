@@ -1640,7 +1640,11 @@ public final class LightUnitEntity extends VillagerEntity {
       do { result = route.step(256); } while (result == Routes.State.SEARCHING);
       if (result != Routes.State.FOUND) return null;
       List<net.minecraft.entity.ai.pathing.PathNode> nodes = new ArrayList<>();
-      for (Routes.Node node : route.path()) nodes.add(new net.minecraft.entity.ai.pathing.PathNode(node.pos().x(), node.pos().y(), node.pos().z()));
+      for (Routes.Node node : route.path()) {
+         var step = new net.minecraft.entity.ai.pathing.PathNode(node.pos().x(), node.pos().y(), node.pos().z());
+         step.type = net.minecraft.entity.ai.pathing.PathNodeType.WALKABLE;
+         nodes.add(step);
+      }
       var end = nodes.get(nodes.size() - 1);
       return new Path(nodes, new BlockPos(end.x, end.y, end.z), true);
    }
