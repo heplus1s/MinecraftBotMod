@@ -180,7 +180,7 @@ public final class LiveBuyout {
          .then(
             CommandManager.literal("offer")
                .then(
-                  CommandManager.argument("name", StringArgumentType.word())
+                  CommandManager.argument("name", StringArgumentType.greedyString())
                      .executes(var0 -> preview(var0.getSource(), StringArgumentType.getString(var0, "name")))
                )
          )
@@ -255,7 +255,12 @@ public final class LiveBuyout {
       if (LiveHiring.human(var0) && var1 != null) {
          MinecraftServer var3 = var0.getServer();
          LiveBuyout.Market var4 = MARKETS.computeIfAbsent(var3, var0x -> new LiveBuyout.Market());
-         LiveBuyout.Listing var5 = var4.listings.values().stream().filter(var1x -> var1x.name().equalsIgnoreCase(var1)).findFirst().orElse(null);
+         OfferNames.Match<LiveBuyout.Listing> match = OfferNames.find(var4.listings.values(), LiveBuyout.Listing::name, var1);
+         if (match.ambiguous()) {
+            var2.accept(OfferNames.AMBIGUOUS);
+            return 0;
+         }
+         LiveBuyout.Listing var5 = match.value();
 
          try {
             long var6 = var3.getOverworld().getTime();

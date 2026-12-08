@@ -124,7 +124,7 @@ final class LiveHiring {
          .then(
             CommandManager.literal("offer")
                .then(
-                  CommandManager.argument("name", StringArgumentType.word())
+                  CommandManager.argument("name", StringArgumentType.greedyString())
                      .executes(var0 -> preview(var0.getSource(), StringArgumentType.getString(var0, "name"), ""))
                )
          )
@@ -223,7 +223,12 @@ final class LiveHiring {
          LiveHiring.State var5 = market(var4);
 
          try {
-            Roster.Bot var6 = BotLifecycle.entries(var4).stream().filter(var1x -> var1x.name().equalsIgnoreCase(var1)).findFirst().orElse(null);
+            OfferNames.Match<Roster.Bot> match = OfferNames.find(BotLifecycle.entries(var4), Roster.Bot::name, var1);
+            if (match.ambiguous()) {
+               var3.accept(OfferNames.AMBIGUOUS);
+               return 0;
+            }
+            Roster.Bot var6 = match.value();
             if (var6 != null && SocietyBotsMod.isRegisteredOrdinary(var4.getPlayerManager().getPlayer(var6.id()))) {
                BotOccupation.Profession var7 = var6.defaultContractProfession(Employment.Scheme.WAGED);
                if (var7 == BotOccupation.Profession.NONE) {
