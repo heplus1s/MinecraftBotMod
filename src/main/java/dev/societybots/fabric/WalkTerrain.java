@@ -5,8 +5,12 @@ import net.minecraft.block.Blocks;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Box;
 import net.minecraft.world.BlockView;
 import net.minecraft.util.shape.VoxelShape;
+import java.util.function.Predicate;
+import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
 
 /** Shared read-only geometry for formal bots and light units; callers apply their land permits. */
 public final class WalkTerrain {
@@ -52,9 +56,55 @@ public final class WalkTerrain {
     }
 
     public static boolean standable(ServerWorld world, BlockPos feet) {
-        return loaded(world, feet) && loaded(world, feet.up()) && loaded(world, feet.down())
-            && clear(world, feet) && clear(world, feet.up())
-            && support(world.getBlockState(feet.down()), world, feet.down());
+        return standingFailure(world, feet) == null;
+    }
+
+    public record Failure(BlockPos cell, String gate) {
+        public Failure { cell = cell.toImmutable(); }
+    }
+
+    public static Failure standingFailure(ServerWorld world, BlockPos feet) {
+        return standingFailure(feet, pos -> loaded(world, pos), pos -> clear(world, pos),
+            pos -> support(world.getBlockState(pos), world, pos));
+    }
+
+    static Failure standingFailure(BlockPos feet, Predicate<BlockPos> loaded, Predicate<BlockPos> clear, Predicate<BlockPos> support) {
+        for (BlockPos cell : new BlockPos[]{feet, feet.up(), feet.down()})
+            if (!loaded.test(cell)) return new Failure(cell, "unloaded");
+        if (!clear.test(feet)) return new Failure(feet, "collision_not_clear");
+        if (!clear.test(feet.up())) return new Failure(feet.up(), "headroom");
+        return support.test(feet.down())
+            ? null : new Failure(feet.down(), "no_support");
+    }
+
+    /** Only a surface actually touching the feet can anchor an overhanging actor. */
+    static boolean touchesFeet(Box body, double feetY, BlockPos support, VoxelShape shape) {
+        return shape.getBoundingBoxes().stream().anyMatch(box ->
+            Math.abs(support.getY() + box.maxY - feetY) <= 0.126
+            && body.maxX > support.getX() + box.minX + 1.0e-7
+            && body.minX < support.getX() + box.maxX - 1.0e-7
+            && body.maxZ > support.getZ() + box.minZ + 1.0e-7
+            && body.minZ < support.getZ() + box.maxZ - 1.0e-7);
+    }
+
+    /** Bounded, read-only selection. Never treats a denied floored cell as permission to escape. */
+    static BlockPos standingCell(BlockPos floored, Box body, boolean onGround,
+                                 Predicate<BlockPos> allowed, Predicate<BlockPos> standable,
+                                 Predicate<BlockPos> touching) {
+        if (!allowed.test(floored) || standable.test(floored) || !onGround) return floored;
+        BlockPos best = floored;
+        double distance = Double.POSITIVE_INFINITY;
+        for (BlockPos cell : BlockPos.iterate(floored.add(-1, 0, -1), floored.add(1, 0, 1))) {
+            if (!body.intersects(new Box(cell)) || !allowed.test(cell) || !standable.test(cell) || !touching.test(cell)) continue;
+            // A corner alignment can pass through either side cell. Both must retain permission.
+            boolean corridor = true;
+            for (BlockPos crossed : BlockPos.iterate(floored, cell)) if (!allowed.test(crossed)) { corridor = false; break; }
+            if (!corridor) continue;
+            double candidate = Math.pow(cell.getX() + 0.5 - body.getCenter().x, 2)
+                + Math.pow(cell.getZ() + 0.5 - body.getCenter().z, 2);
+            if (candidate < distance) { best = cell.toImmutable(); distance = candidate; }
+        }
+        return best;
     }
 
     public static double floorY(ServerWorld world, BlockPos feet) {
@@ -68,9 +118,22 @@ public final class WalkTerrain {
     }
 
     public static boolean stepClear(ServerWorld world, BlockPos from, BlockPos to) {
-        if (!loaded(world, from) || !loaded(world, from.down()) || !loaded(world, to) || !loaded(world, to.down())) return false;
+        return stepFailure(world, from, to) == null;
+    }
+
+    public static Failure stepFailure(ServerWorld world, BlockPos from, BlockPos to) {
+        return stepFailure(from, to, pos -> standingFailure(world, pos), pos -> floorY(world, pos), pos -> clear(world, pos));
+    }
+
+    static Failure stepFailure(BlockPos from, BlockPos to, Function<BlockPos, Failure> standing,
+                               ToDoubleFunction<BlockPos> floor, Predicate<BlockPos> clear) {
+        Failure failure = standing.apply(from);
+        if (failure != null) return failure;
+        failure = standing.apply(to);
+        if (failure != null) return failure;
         int dy = to.getY() - from.getY();
-        return Math.abs(dy) <= 1 && stepHeight(floorY(world, from), floorY(world, to))
-            && (dy == 0 || clear(world, (dy > 0 ? from : to).up(2)));
+        if (Math.abs(dy) > 1 || !stepHeight(floor.applyAsDouble(from), floor.applyAsDouble(to))) return new Failure(to, "step_height");
+        BlockPos head = (dy > 0 ? from : to).up(2);
+        return dy != 0 && !clear.test(head) ? new Failure(head, "headroom") : null;
     }
 }

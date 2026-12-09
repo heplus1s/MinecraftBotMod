@@ -191,7 +191,7 @@ public final class LightUnitEconomy {
       return var1 != null && var1.marketAvailable(var0.getServer().getOverworld().getTime());
    }
 
-   private static boolean human(ServerPlayerEntity var0) {
+   static boolean human(ServerPlayerEntity var0) {
       return var0 != null
          && var0.isAlive()
          && !var0.isSpectator()
@@ -750,18 +750,24 @@ public final class LightUnitEconomy {
             var6 = LightUnitEconomy.SaleApi.call(var5, var0, var2);
          }
 
-         LightUnitLedger.Unit var7 = var2.paidDelivery(var6, var0.getOverworld().getTime() + 720000L);
+         return settle(var1, var2, var6, var0.getOverworld().getTime(), unit -> refreshLoaded(var0, unit));
+      }
+   }
+
+   /** Same receipt-gated durable delivery for live settlement and offline ledger checks. */
+   static boolean settle(LightUnitLedger var1, LightUnitLedger.Unit var2, String var6, long now,
+                         java.util.function.Consumer<LightUnitLedger.Unit> refresh) {
+         LightUnitLedger.Unit var7 = var2.paidDelivery(var6, now + 720000L);
          if (var7 != null) {
             if (!var1.replace(var2, var7)) {
                return false;
             } else {
-               refreshLoaded(var0, var7);
+               refresh.accept(var7);
                return true;
             }
          } else {
             return !"INSUFFICIENT".equals(var6) && !"DENIED".equals(var6) ? false : var1.replace(var2, var2.listing(false));
          }
-      }
    }
 
    public static void tick(MinecraftServer var0) {

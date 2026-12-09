@@ -8,17 +8,26 @@ import org.slf4j.LoggerFactory;
 
 /** Read-only, locale-independent server diagnostics. Positions are x,y,z tuples. */
 public final class WorkObservation {
-    private record Movement(String status, String reason, BlockPos target, long tick) {}
+    private record Movement(String status, String reason, BlockPos target, long tick, WalkTerrain.Failure failure) {}
     private static final java.util.Map<Entity, Movement> MOVEMENT = new java.util.WeakHashMap<>();
     private WorkObservation() {}
     public static void movement(Entity bot, String status, String reason, BlockPos target) {
-        MOVEMENT.put(bot, new Movement(status, reason, target == null ? null : target.toImmutable(), bot.getWorld().getTime()));
+        movement(bot, status, reason, target, null);
+    }
+    public static void movement(Entity bot, String status, String reason, BlockPos target, WalkTerrain.Failure failure) {
+        MOVEMENT.put(bot, new Movement(status, reason, target == null ? null : target.toImmutable(), bot.getWorld().getTime(), failure));
     }
     public static String movementInfo(Entity bot) {
         Movement last = MOVEMENT.get(bot);
         return last == null ? "movement=unobserved stuck_reason=unknown"
             : "movement=" + last.status + " stuck_reason=" + last.reason + " target=" + last.target
+                + failureInfo(last.failure)
                 + " observation_age_ticks=" + (bot.getWorld().getTime() - last.tick);
+    }
+    static String failureInfo(WalkTerrain.Failure failure) {
+        if (failure == null) return "";
+        BlockPos p = failure.cell();
+        return " failing_cell=" + p.getX() + "," + p.getY() + "," + p.getZ() + " failed_gate=" + failure.gate();
     }
     public static String pos(Vec3d p) { return p.x + "," + p.y + "," + p.z; }
     public static void arrival(String source, String status, Entity bot, Vec3d start, BlockPos target) {

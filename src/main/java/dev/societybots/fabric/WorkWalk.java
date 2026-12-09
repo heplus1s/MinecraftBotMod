@@ -47,6 +47,7 @@ final class WorkWalk {
    private boolean detouring;
    private int recoveries;
    private String reason = "planning";
+   private WalkTerrain.Failure failure;
    private List<Routes.Node> steps;
    private int next;
    private long movingSince;
@@ -113,11 +114,22 @@ final class WorkWalk {
 
    private BlockPos currentCell() {
       Entity mover = this.mover();
-      return standingCell(mover);
+      return standingCell(mover, pos -> this.permissionFailure(pos) == null, this::supportsMove);
    }
 
-   private static BlockPos standingCell(Entity mover) {
+   private static BlockPos standingCell(ServerPlayerEntity bot) {
+      return standingCell(bot, pos -> loaded(bot.getServerWorld(), pos) && LandAuthority.mayTraverse(bot, pos), pos -> standable(bot, pos));
+   }
+
+   private static BlockPos flooredCell(Entity mover) {
       return BlockPos.ofFloored(mover.getX(), mover.getY() + 0.5, mover.getZ());
+   }
+
+   private static BlockPos standingCell(Entity mover, Predicate<BlockPos> allowed, Predicate<BlockPos> supported) {
+      ServerWorld world = (ServerWorld)mover.getWorld();
+      return WalkTerrain.standingCell(flooredCell(mover), mover.getBoundingBox(), mover.isOnGround(), allowed, supported,
+         pos -> WalkTerrain.touchesFeet(mover.getBoundingBox(), mover.getY(), pos.down(),
+            world.getBlockState(pos.down()).getCollisionShape(world, pos.down())));
    }
 
    private void planRoute() {
@@ -248,6 +260,28 @@ final class WorkWalk {
          && (this.combatOwner == null || CombatBoundary.safe(this.world, this.combatOwner, var1) && this.combatGate.test(var1));
    }
 
+   private WalkTerrain.Failure permissionFailure(BlockPos pos) {
+      if (!loaded(this.world, pos)) return new WalkTerrain.Failure(pos, "unloaded");
+      if (!this.movementGate.test(pos)) return new WalkTerrain.Failure(pos, "movement_gate_denied");
+      if (!LandAuthority.mayTraverse(this.bot, pos)) return new WalkTerrain.Failure(pos, "land_denied");
+      return this.combatOwner != null && (!CombatBoundary.safe(this.world, this.combatOwner, pos) || !this.combatGate.test(pos))
+         ? new WalkTerrain.Failure(pos, "combat_gate_denied") : null;
+   }
+
+   private WalkTerrain.Failure moveFailure(BlockPos pos) {
+      WalkTerrain.Failure denied = this.permissionFailure(pos);
+      if (denied != null) return denied;
+      denied = WalkTerrain.standingFailure(this.world, pos);
+      if (denied != null || this.horse == null) return denied;
+      for (Direction direction : Type.HORIZONTAL) {
+         BlockPos neighbor = pos.offset(direction);
+         denied = this.permissionFailure(neighbor);
+         if (denied == null) denied = WalkTerrain.standingFailure(this.world, neighbor);
+         if (denied != null) return denied;
+      }
+      return WalkTerrain.clear(this.world, pos.up(2)) ? null : new WalkTerrain.Failure(pos.up(2), "headroom");
+   }
+
    private static boolean suitableGround(ServerPlayerEntity var0, BlockPos var1) {
       if (!standable(var0, var1)) {
          return false;
@@ -266,7 +300,7 @@ final class WorkWalk {
    WorkWalk.Result tick() {
       Result result = tickObserved();
       if (result != Result.MOVING) this.motion.stop();
-      WorkObservation.movement(this.bot, result.name(), this.reason, this.target);
+      WorkObservation.movement(this.bot, result.name(), this.reason, this.target, this.failure);
       if (result != Result.MOVING || this.world.getTime() % 100 == 0)
          WorkObservation.arrival(this.point ? "work_point" : "work_interaction", result.name(), this.bot, this.observationStart, this.target);
       return result;
@@ -282,12 +316,27 @@ final class WorkWalk {
          this.reason = now >= this.deadline ? "travel_deadline" : "actor_unavailable";
          return Result.BLOCKED;
       }
-      if (!this.supportsMove(current) && (this.mover().isOnGround()
-            || !this.movementGate.test(current) || !LandAuthority.mayTraverse(this.bot, current)
-            || !WalkTerrain.clear(this.world, current) || !WalkTerrain.clear(this.world, current.up())
-            || this.combatOwner != null && (!CombatBoundary.safe(this.world, this.combatOwner, current) || !this.combatGate.test(current)))) {
-         this.reason = "terrain_or_land_denied";
+      WalkTerrain.Failure denied = this.permissionFailure(flooredCell(this.mover()));
+      if (denied != null) {
+         this.failure = denied;
+         this.reason = denied.gate();
          return Result.BLOCKED;
+      }
+      denied = this.moveFailure(current);
+      if (denied != null && (this.mover().isOnGround() || !denied.gate().equals("no_support"))) {
+         this.failure = denied;
+         return this.recover(denied.gate(), false);
+      }
+      Vec3d position = this.mover().getPos();
+      if (this.watchdog.stalled(now, position.x, position.y, position.z)) return this.recover("stationary_200_ticks", true);
+      // The route starts at the supporting neighbor. First walk onto it instead of skipping
+      // that first node while the actor is still over the unsupported integer cell.
+      BlockPos floored = flooredCell(this.mover());
+      if (!current.equals(floored) && this.mover().isOnGround()) {
+         this.failure = WalkTerrain.standingFailure(this.world, floored);
+         this.reason = "aligning_supported_cell";
+         Vec3d center = new Vec3d(current.getX() + 0.5, WalkTerrain.floorY(this.world, current), current.getZ() + 0.5);
+         return this.motion.move(position, center) ? Result.MOVING : this.recover("motion_unavailable", false);
       }
       if (this.point
             ? (this.tolerantPoint ? arrived(current, this.target)
@@ -298,8 +347,6 @@ final class WorkWalk {
          this.reason = "arrived";
          return Result.REACHED;
       }
-      Vec3d position = this.mover().getPos();
-      if (this.watchdog.stalled(now, position.x, position.y, position.z)) return this.recover("stationary_200_ticks", true);
       if (this.route == null) return this.recover("no_safe_waypoint", false);
       if (this.steps == null) {
          Routes.State state = this.route.step(32);
@@ -319,11 +366,12 @@ final class WorkWalk {
       }
       if (now - this.movingSince > 50L) return this.recover("step_timeout", false);
       BlockPos destination = block(this.steps.get(this.next).pos());
-      if (!this.supportsMove(destination)) return this.recover("step_terrain_or_land_denied", false);
+      denied = this.moveFailure(destination);
+      if (denied != null) { this.failure = denied; return this.recover(denied.gate(), false); }
       // Recheck the step's swept headroom after planning, including chunk unloads.
       BlockPos previous = block(this.steps.get(Math.max(0, this.next - 1)).pos());
-      if (!previous.equals(destination) && !WalkTerrain.stepClear(this.world, previous, destination))
-         return this.recover("step_headroom_denied", false);
+      denied = previous.equals(destination) ? null : WalkTerrain.stepFailure(this.world, previous, destination);
+      if (denied != null) { this.failure = denied; return this.recover(denied.gate(), false); }
       Vec3d heading = new Vec3d(destination.getX() + 0.5, WalkTerrain.floorY(this.world, destination), destination.getZ() + 0.5);
       if (WorkProgress.near(position.x, position.y, position.z, heading.x, heading.y, heading.z)) {
          this.motion.stop(); this.next++; this.movingSince = now;

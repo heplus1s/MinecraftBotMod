@@ -17,7 +17,7 @@ public final class LightAdminSpawn {
     private LightAdminSpawn() {}
 
     static com.mojang.brigadier.builder.LiteralArgumentBuilder<ServerCommandSource> command() {
-        var spawn=CommandManager.literal("spawn").executes(ctx->request(ctx.getSource(),0,1,"",null));
+        var spawn=CommandManager.literal("spawn").requires(LightAdminSpawn::authorized).executes(ctx->request(ctx.getSource(),0,1,"",null));
         coords(spawn,1);
         var free=CommandManager.literal("free").executes(ctx->request(ctx.getSource(),0,1,"",null));
         coords(free,1);
@@ -25,7 +25,7 @@ public final class LightAdminSpawn {
                 .executes(ctx->request(ctx.getSource(),0,IntegerArgumentType.getInteger(ctx,"count"),"",null));
         coords(amount,0);
         free.then(amount); spawn.then(free);
-        return CommandManager.literal("botmod-light").requires(LightAdminSpawn::authorized).then(spawn);
+        return CommandManager.literal("botmod-light").then(spawn).then(LightBuyCommands.command());
     }
 
     private static void coords(ArgumentBuilder<ServerCommandSource,?> parent,int count) {

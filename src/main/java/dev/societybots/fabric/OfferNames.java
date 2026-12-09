@@ -3,13 +3,13 @@ package dev.societybots.fabric;
 import java.util.function.Function;
 
 /** Name lookup shared by the hiring and buyout offer commands and panels. */
-final class OfferNames {
-   static final String AMBIGUOUS = "有多位同名人员，请使用完整的「身份前缀·人名」。";
+public final class OfferNames {
+   public static final String AMBIGUOUS = "有多位同名人员，请使用完整的「身份前缀·人名」。";
 
    private OfferNames() {
    }
 
-   static String normalize(String input) {
+   public static String normalize(String input) {
       if (input == null) {
          return "";
       }
@@ -20,7 +20,7 @@ final class OfferNames {
       return name;
    }
 
-   static <T> Match<T> find(Iterable<T> candidates, Function<T, String> displayName, String input) {
+   public static <T> Match<T> find(Iterable<T> candidates, Function<T, String> displayName, String input) {
       String name = normalize(input);
       if (name.isEmpty()) {
          return new Match<>(null, false);
@@ -40,6 +40,6 @@ final class OfferNames {
       return new Match<>(found, false);
    }
 
-   record Match<T>(T value, boolean ambiguous) {
+   public record Match<T>(T value, boolean ambiguous) {
    }
 }

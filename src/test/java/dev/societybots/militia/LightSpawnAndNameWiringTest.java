@@ -42,7 +42,9 @@ class LightSpawnAndNameWiringTest {
         for(int level:new int[]{0,1,2,3,4}) {
             var source=new ServerCommandSource(CommandOutput.DUMMY,Vec3d.ZERO,Vec2f.ZERO,null,level,
                     "console",Text.literal("console"),null,null);
-            assertEquals(level>=2,root.canUse(source));
+            assertTrue(root.canUse(source));
+            assertEquals(level>=2,root.getChild("spawn").canUse(source));
+            assertTrue(root.getChild("buy").canUse(source));
         }
     }
     @Test void everyAdminRequestIsNeutralAndCannotSpecifyOwnerOrOwnedRole() throws Exception {
