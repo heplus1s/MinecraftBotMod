@@ -7,6 +7,7 @@ import java.util.function.BooleanSupplier;
 /** Deterministic decisions shared by independent residents; no world or model access. */
 public final class IndependentAutonomyPolicy {
     private static final int RETRY_TICKS = 100;
+    public static final int SCOUT_RETRY_TICKS = 1200;
     private static final BigDecimal LIGHT_PURCHASE_PRICE = BigDecimal.TEN;
     private IndependentAutonomyPolicy() {}
 
@@ -26,6 +27,10 @@ public final class IndependentAutonomyPolicy {
 
     public static int retryAfter(int now) {
         return now + RETRY_TICKS;
+    }
+
+    public static int scoutRetryAfter(int now) {
+        return now + SCOUT_RETRY_TICKS;
     }
 
     public static boolean ready(int now, int deadline) {

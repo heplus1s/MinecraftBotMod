@@ -206,7 +206,9 @@ class CliffRidgeRoutingTest {
 
     @Test void productionScoutAdmissionRecoveryAndDynamicChecksUseTheTestedRoutePolicy() throws Exception {
         var walk = code("WorkWalk");
-        assertTrue(calls(method(code("IndependentAutonomy"), "chooseScout"), "WorkWalk", "prepareScout"));
+        var autonomy = code("IndependentAutonomy");
+        assertTrue(calls(method(autonomy, "chooseScout"), "IndependentAutonomyScout", "choose"));
+        assertTrue(calls(method(autonomy, "prepareScout"), "WorkWalk", "prepareScout"));
         assertTrue(calls(method(walk, "prepareScout"), "WalkRoutes", "finish"));
         assertTrue(calls(method(walk, "recover"), "WalkRoutes", "ridge"));
         assertTrue(calls(method(walk, "tickObserved"), "WalkTerrain", "stepFailure"));

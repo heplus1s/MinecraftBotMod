@@ -76,6 +76,7 @@ public final class IndependentAutonomy {
         final SurvivalBrain brain;
         final ArrayDeque<String> recentBlocks = new ArrayDeque<>();
         final Map<BlockPos, Integer> retry = new HashMap<>();
+        final IndependentAutonomyScout scout = new IndependentAutonomyScout();
         final Map<Item, Integer> gathered = new HashMap<>();
         final HarvestPickupLedger<Item> harvestDrops;
         BlockPos bench;
@@ -169,6 +170,8 @@ public final class IndependentAutonomy {
         }
         if (s.skill != null || s.job != null || s.drops != null)
             return new SurvivalSkills.Result(skill, Status.BLOCKED, "skill_busy", now);
+        if (!s.scout.permits(skill, now))
+            return new SurvivalSkills.Result(skill, Status.BLOCKED, "scout_cooldown", now);
         beginSkill(s, skill, now);
         return new SurvivalSkills.Result(skill, Status.RUNNING, "accepted", now);
     }
@@ -224,6 +227,7 @@ public final class IndependentAutonomy {
 
     private static void finishSkill(Session s, Status status, String reason, int now) {
         if (s.skill != null) {
+            if (s.skill == Skill.EXPLORE_WILDERNESS && status != Status.SUCCESS) s.scout.coolDown(now);
             s.result = new SurvivalSkills.Result(s.skill, status, reason, now);
             LOG.info("SB_SKILL bot={} skill={} status={} reason={}", s.bot.getName().getString(), s.skill.id(), status, reason);
             if (status != Status.SUCCESS) {
@@ -495,16 +499,19 @@ public final class IndependentAutonomy {
     }
 
     private static void applyDecision(Session s, SurvivalBrain.Decision decision) {
+        int now = s.world.getServer().getTicks();
+        Skill selected = s.scout.automaticSkill(decision.choice().skill(), now, timber(s.bot), stage0Needed(s.bot));
         // requestSkill rechecks the live authority, self-care, inventory and execution gates.
-        var result = requestSkill(s.bot, decision.choice().skill().id());
+        var result = requestSkill(s.bot, selected.id());
         if (result.status() != Status.RUNNING) s.blockReason = result.reason();
         LOG.info("SB_BRAIN bot={} source={} skill={} accepted={} fallback={}", s.bot.getName().getString(),
-                decision.source(), decision.choice().skill().id(), result.status(), decision.failure());
+                decision.source(), selected.id(), result.status(), decision.failure());
     }
 
     private static void plan(Session s, int now) {
         s.blockReason = "none";
         s.retry.values().removeIf(deadline -> IndependentAutonomyPolicy.ready(now, deadline));
+        s.scout.expire(now);
         s.next = now + REST;
         BlockPos home = VillageSettlements.settledHome(s.world, s.bot.getUuid());
         BlockPos personal = home == null ? ResidentCamp.safeHome(s.bot) : home;
@@ -542,8 +549,9 @@ public final class IndependentAutonomy {
                     finishSkill(s, Status.MISSING, "safe_food", now);
             }
             case EXPLORE_WILDERNESS -> {
-                chooseScout(s, now, anchor);
-                if (s.job == null) finishSkill(s, Status.MISSING, "loaded_wilderness_route", now);
+                var selection = chooseScout(s, now, anchor);
+                if (selection != IndependentAutonomyScout.Selection.FOUND)
+                    finishSkill(s, Status.BLOCKED, selection.reason(), now);
             }
             case SELL_AT_SHOP -> {
                 if (!considerMarket(s, now)) finishSkill(s, Status.MISSING, "sale_stock_or_legal_shop", now);
@@ -661,26 +669,24 @@ public final class IndependentAutonomy {
         return null;
     }
 
-    private static void chooseScout(Session s, int now, BlockPos anchor) {
-        int first = Math.floorMod(s.cursor++, 8);
-        for (int i = 0; i < 40; i++) {
-            int angle = Math.floorMod(first + i, 8);
-            int radius = i < 8 ? 16 : i < 16 ? 8 : i < 24 ? 4 : i < 32 ? 2 : 1;
-            int dx = new int[]{1, 1, 0, -1, -1, -1, 0, 1}[angle] * radius;
-            int dz = new int[]{0, 1, 1, 1, 0, -1, -1, -1}[angle] * radius;
-            for (int dy : new int[]{0, 1, -1, 2, -2, 3, -3, 4, -4, 8, -8}) {
-                BlockPos pos = s.bot.getBlockPos().add(dx, dy, dz);
-                if (s.retry.containsKey(pos) || !safeWalk(s.bot, pos) || !WalkTerrain.standable(s.world, pos)
-                        || !VillageSettlements.noConstructionInBand(s.world, pos)) continue;
-                WorkWalk route = WorkWalk.toExactPoint(s.bot, pos).map(r -> r.restrict(p -> safeWalk(s.bot, p))).orElse(null);
-                if (route != null && route.prepareScout()) {
-                    s.job = new Job(Goal.SCOUT, pos, null, route, now + 1200);
-                    return;
-                }
-                if (route != null) route.stop();
-                defer(s, pos, now);
-            }
+    private static IndependentAutonomyScout.Selection chooseScout(Session s, int now, BlockPos anchor) {
+        var selection = s.scout.choose(s.bot.getBlockPos(), Math.floorMod(s.cursor++, 8), now,
+                pos -> !s.retry.containsKey(pos) && safeWalk(s.bot, pos) && WalkTerrain.standable(s.world, pos)
+                        && VillageSettlements.noConstructionInBand(s.world, pos),
+                pos -> prepareScout(s, pos, now));
+        // Also terminates a crafting fallback in this plan pass instead of waiting for its 6000-tick timeout.
+        if (selection != IndependentAutonomyScout.Selection.FOUND) s.blockReason = selection.reason();
+        return selection;
+    }
+
+    private static boolean prepareScout(Session s, BlockPos pos, int now) {
+        WorkWalk route = WorkWalk.toExactPoint(s.bot, pos).map(r -> r.restrict(p -> safeWalk(s.bot, p))).orElse(null);
+        if (route != null && route.prepareScout()) {
+            s.job = new Job(Goal.SCOUT, pos, null, route, now + 1200);
+            return true;
         }
+        if (route != null) route.stop();
+        return false;
     }
 
     private static boolean withinAnchor(Session s, BlockPos anchor, BlockPos p) {
@@ -1305,7 +1311,8 @@ public final class IndependentAutonomy {
 
     private static void fail(Session s, Job job, int now) {
         s.blockReason = "target_failed_or_changed";
-        defer(s, job.target(), now);
+        if (job.goal() == Goal.SCOUT) s.scout.routeFailed(job.target(), now);
+        else defer(s, job.target(), now);
         s.stop();
         finishSkill(s, Status.BLOCKED, s.blockReason, now);
     }
