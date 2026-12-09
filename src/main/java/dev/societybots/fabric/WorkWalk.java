@@ -45,9 +45,11 @@ final class WorkWalk {
    private final MovementWatchdog<BlockPos> watchdog = new MovementWatchdog<>();
    private boolean intermediate;
    private boolean detouring;
+   private boolean scouting;
    private int recoveries;
    private String reason = "planning";
    private WalkTerrain.Failure failure;
+   private Vec3d failurePosition;
    private List<Routes.Node> steps;
    private int next;
    private long movingSince;
@@ -73,43 +75,12 @@ final class WorkWalk {
    }
 
    private Routes routeFrom(final BlockPos var1, Set<Routes.Pos> var2) {
-      return new Routes(
-         new Routes.View() {
-            @Override
-            public boolean loaded(Routes.Pos var1x) {
-               return WorkWalk.loaded(WorkWalk.this.world, WorkWalk.block(var1x));
-            }
+      return this.routeFrom(var1, var2, 12);
+   }
 
-            @Override
-            public boolean permitted(Routes.Node var1x) {
-               BlockPos var2x = WorkWalk.block(var1x.pos());
-               return Math.abs((long)var2x.getX() - var1.getX()) <= 12L
-                  && Math.abs((long)var2x.getZ() - var1.getZ()) <= 12L
-                  && Math.abs((long)var2x.getY() - var1.getY()) <= 12L
-                  && WorkWalk.this.supportsMove(var2x);
-            }
-
-            @Override
-            public List<Routes.Arc> observedEdges(Routes.Node var1x) {
-               ArrayList var2x = new ArrayList(4);
-
-               for (Direction var3 : Type.HORIZONTAL) {
-                  BlockPos from = WorkWalk.block(var1x.pos());
-                  for (int dy = -1; dy <= 1; dy++) {
-                     BlockPos to = from.offset(var3).up(dy);
-                     if ((dy == 0 || WorkWalk.this.horse == null) && WalkTerrain.stepClear(world, from, to)) {
-                        var2x.add(new Routes.Arc(WorkWalk.node(to), dy == 0 ? 1 : 2));
-                     }
-                  }
-               }
-
-               return var2x;
-            }
-         },
-         node(var1),
-         var2,
-         1024
-      );
+   private Routes routeFrom(BlockPos from, Set<Routes.Pos> goals, int radius) {
+      return WalkRoutes.search(from, goals, radius, pos -> loaded(this.world, pos), this::supportsMove,
+         (at, to) -> (at.getY() == to.getY() || this.horse == null) && WalkTerrain.stepClear(this.world, at, to));
    }
 
    private BlockPos currentCell() {
@@ -134,6 +105,12 @@ final class WorkWalk {
 
    private void planRoute() {
       BlockPos from = this.currentCell();
+      if (this.scouting) {
+         this.intermediate = false;
+         this.route = this.routeFrom(from, this.interactionStands, 24);
+         this.steps = null;
+         return;
+      }
       Routes.Pos waypoint = WalkPlanning.segment(node(from).pos(), node(this.target).pos());
       this.intermediate = !waypoint.equals(node(this.target).pos());
       Set<Routes.Pos> goals = new HashSet<>();
@@ -151,6 +128,13 @@ final class WorkWalk {
       }
       this.route = goals.isEmpty() ? null : this.routeFrom(from, goals);
       this.steps = null;
+   }
+
+   /** Scouts must have a complete usable route, rather than just two standable endpoints. */
+   boolean prepareScout() {
+      this.scouting = true;
+      this.planRoute();
+      return WalkRoutes.finish(this.route);
    }
 
    private static boolean travelRange(ServerPlayerEntity bot, BlockPos target) {
@@ -308,6 +292,11 @@ final class WorkWalk {
 
    private WorkWalk.Result tickObserved() {
       long now = this.world.getTime();
+      Vec3d position = this.mover().getPos();
+      if (this.failurePosition != null && position.subtract(this.failurePosition).horizontalLengthSquared() >= 0.25) {
+         this.failure = null;
+         this.failurePosition = null;
+      }
       BlockPos current = this.currentCell();
       if (!SocietyBotsMod.isRegisteredOrdinary(this.bot) || this.bot.getServerWorld() != this.world
             || now >= this.deadline
@@ -318,22 +307,21 @@ final class WorkWalk {
       }
       WalkTerrain.Failure denied = this.permissionFailure(flooredCell(this.mover()));
       if (denied != null) {
-         this.failure = denied;
+         this.rememberFailure(denied);
          this.reason = denied.gate();
          return Result.BLOCKED;
       }
       denied = this.moveFailure(current);
       if (denied != null && (this.mover().isOnGround() || !denied.gate().equals("no_support"))) {
-         this.failure = denied;
+         this.rememberFailure(denied);
          return this.recover(denied.gate(), false);
       }
-      Vec3d position = this.mover().getPos();
       if (this.watchdog.stalled(now, position.x, position.y, position.z)) return this.recover("stationary_200_ticks", true);
       // The route starts at the supporting neighbor. First walk onto it instead of skipping
       // that first node while the actor is still over the unsupported integer cell.
       BlockPos floored = flooredCell(this.mover());
       if (!current.equals(floored) && this.mover().isOnGround()) {
-         this.failure = WalkTerrain.standingFailure(this.world, floored);
+         this.rememberFailure(WalkTerrain.standingFailure(this.world, floored));
          this.reason = "aligning_supported_cell";
          Vec3d center = new Vec3d(current.getX() + 0.5, WalkTerrain.floorY(this.world, current), current.getZ() + 0.5);
          return this.motion.move(position, center) ? Result.MOVING : this.recover("motion_unavailable", false);
@@ -358,6 +346,11 @@ final class WorkWalk {
       }
       if (this.next >= this.steps.size()) {
          if (this.intermediate || this.detouring) {
+            // A changed scout route is deferred after the ridge step has actually been walked.
+            if (this.detouring && this.scouting) {
+               this.reason = "scout_route_changed";
+               return Result.BLOCKED;
+            }
             this.detouring = false;
             this.planRoute();
             return Result.MOVING;
@@ -367,11 +360,11 @@ final class WorkWalk {
       if (now - this.movingSince > 50L) return this.recover("step_timeout", false);
       BlockPos destination = block(this.steps.get(this.next).pos());
       denied = this.moveFailure(destination);
-      if (denied != null) { this.failure = denied; return this.recover(denied.gate(), false); }
+      if (denied != null) { this.rememberFailure(denied); return this.recover(denied.gate(), false); }
       // Recheck the step's swept headroom after planning, including chunk unloads.
       BlockPos previous = block(this.steps.get(Math.max(0, this.next - 1)).pos());
       denied = previous.equals(destination) ? null : WalkTerrain.stepFailure(this.world, previous, destination);
-      if (denied != null) { this.failure = denied; return this.recover(denied.gate(), false); }
+      if (denied != null) { this.rememberFailure(denied); return this.recover(denied.gate(), false); }
       Vec3d heading = new Vec3d(destination.getX() + 0.5, WalkTerrain.floorY(this.world, destination), destination.getZ() + 0.5);
       if (WorkProgress.near(position.x, position.y, position.z, heading.x, heading.y, heading.z)) {
          this.motion.stop(); this.next++; this.movingSince = now;
@@ -387,7 +380,8 @@ final class WorkWalk {
       boolean twice = this.watchdog.failed(this.target);
       if (!this.point && !this.intermediate && !this.detouring && this.steps != null)
          this.interactionStands.remove(this.steps.get(this.steps.size() - 1).pos());
-      if (!force && !twice && !this.detouring) {
+      boolean unsupported = cause.equals("no_support") && this.mover().isOnGround();
+      if (!unsupported && !force && !twice && !this.detouring) {
          this.planRoute();
          return Result.MOVING;
       }
@@ -396,20 +390,20 @@ final class WorkWalk {
       Vec3d position = this.mover().getPos();
       this.watchdog.progress(this.world.getTime(), position.x, position.y, position.z);
       // A backup is a permitted detour, never a replacement interaction or a teleport.
-      List<Direction> headings = List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST);
-      for (int i = 0; i < 4; i++) {
-         Direction direction = headings.get((i + this.recoveries) % 4);
-         for (int dy = -1; dy <= 1; dy++) {
-            BlockPos backup = from.offset(direction, 2).up(dy);
-            if (!this.supportsMove(backup)) continue;
-            this.route = this.routeFrom(from, Set.of(node(backup).pos()));
-            this.steps = null; this.detouring = true;
-            this.reason = "unstick_backup:" + cause;
-            return Result.MOVING;
-         }
+      Routes backup = WalkRoutes.ridge(from, this.recoveries, this::supportsMove, this::routeFrom);
+      if (backup != null) {
+         this.route = backup;
+         this.steps = null; this.detouring = true;
+         this.reason = "unstick_backup:" + cause;
+         return Result.MOVING;
       }
       this.reason = "no_permitted_backup:" + cause;
       return Result.BLOCKED;
+   }
+
+   private void rememberFailure(WalkTerrain.Failure denied) {
+      this.failure = denied;
+      this.failurePosition = denied == null ? null : this.mover().getPos();
    }
 
    BlockPos destination() { return target; }

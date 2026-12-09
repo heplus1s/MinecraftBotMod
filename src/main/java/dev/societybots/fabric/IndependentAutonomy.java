@@ -663,9 +663,9 @@ public final class IndependentAutonomy {
 
     private static void chooseScout(Session s, int now, BlockPos anchor) {
         int first = Math.floorMod(s.cursor++, 8);
-        for (int i = 0; i < 24; i++) {
+        for (int i = 0; i < 40; i++) {
             int angle = Math.floorMod(first + i, 8);
-            int radius = i < 8 ? 16 : i < 16 ? 8 : 4;
+            int radius = i < 8 ? 16 : i < 16 ? 8 : i < 24 ? 4 : i < 32 ? 2 : 1;
             int dx = new int[]{1, 1, 0, -1, -1, -1, 0, 1}[angle] * radius;
             int dz = new int[]{0, 1, 1, 1, 0, -1, -1, -1}[angle] * radius;
             for (int dy : new int[]{0, 1, -1, 2, -2, 3, -3, 4, -4, 8, -8}) {
@@ -673,10 +673,11 @@ public final class IndependentAutonomy {
                 if (s.retry.containsKey(pos) || !safeWalk(s.bot, pos) || !WalkTerrain.standable(s.world, pos)
                         || !VillageSettlements.noConstructionInBand(s.world, pos)) continue;
                 WorkWalk route = WorkWalk.toExactPoint(s.bot, pos).map(r -> r.restrict(p -> safeWalk(s.bot, p))).orElse(null);
-                if (route != null) {
+                if (route != null && route.prepareScout()) {
                     s.job = new Job(Goal.SCOUT, pos, null, route, now + 1200);
                     return;
                 }
+                if (route != null) route.stop();
                 defer(s, pos, now);
             }
         }
