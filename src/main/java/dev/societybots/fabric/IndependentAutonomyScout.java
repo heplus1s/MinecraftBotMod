@@ -2,6 +2,8 @@ package dev.societybots.fabric;
 
 import dev.societybots.core.IndependentAutonomyPolicy;
 import dev.societybots.core.SurvivalSkills.Skill;
+import dev.societybots.core.SurvivalSkills.Status;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -26,11 +28,15 @@ final class IndependentAutonomyScout {
     private final Map<BlockPos, Integer> regions = new HashMap<>();
     private Integer saturatedUntil;
     private Integer skillUntil;
+    private final EnumSet<Skill> failedSubstitutes = EnumSet.noneOf(Skill.class);
 
     void expire(int now) {
         regions.values().removeIf(deadline -> IndependentAutonomyPolicy.ready(now, deadline));
         if (saturatedUntil != null && IndependentAutonomyPolicy.ready(now, saturatedUntil)) saturatedUntil = null;
-        if (skillUntil != null && IndependentAutonomyPolicy.ready(now, skillUntil)) skillUntil = null;
+        if (skillUntil != null && IndependentAutonomyPolicy.ready(now, skillUntil)) {
+            skillUntil = null;
+            failedSubstitutes.clear();
+        }
     }
 
     boolean permits(Skill skill, int now) {
@@ -39,13 +45,30 @@ final class IndependentAutonomyScout {
     }
 
     Skill automaticSkill(Skill requested, int now, int timber, boolean starterToolsMissing) {
-        if (permits(requested, now)) return requested;
-        // Actually start a local action even when the brain's last result now describes crafting.
-        return timber < 16 ? Skill.CHOP_TREE : starterToolsMissing ? Skill.CRAFT_AND_SMELT : Skill.MINE_RESOURCE;
+        expire(now);
+        if (skillUntil == null || requested != Skill.EXPLORE_WILDERNESS && !failedSubstitutes.contains(requested))
+            return requested;
+        // Apply the same admission to direct brain proposals and explore's local substitutes.
+        if (timber < 16 && !failedSubstitutes.contains(Skill.CHOP_TREE)) return Skill.CHOP_TREE;
+        if (starterToolsMissing && !failedSubstitutes.contains(Skill.CRAFT_AND_SMELT)) return Skill.CRAFT_AND_SMELT;
+        if (!failedSubstitutes.contains(Skill.MINE_RESOURCE)) return Skill.MINE_RESOURCE;
+        return null; // No usable local substitute; wait for the existing scout deadline.
+    }
+
+    void substituteFinished(Skill skill, Status status, int now) {
+        expire(now);
+        if (skillUntil != null && skill != Skill.EXPLORE_WILDERNESS
+                && (status == Status.MISSING || status == Status.BLOCKED)) failedSubstitutes.add(skill);
+    }
+
+    int retryAt(int now) {
+        expire(now);
+        return skillUntil == null ? now : skillUntil;
     }
 
     void coolDown(int now) {
-        skillUntil = IndependentAutonomyPolicy.scoutRetryAfter(now);
+        expire(now);
+        if (skillUntil == null) skillUntil = IndependentAutonomyPolicy.scoutRetryAfter(now);
     }
 
     void routeFailed(BlockPos target, int now) {

@@ -102,6 +102,7 @@ public final class IndependentAutonomy {
         int nextTrade;
         Integer buildingRetry;
         int next;
+        boolean waitingForScout;
         int cursor;
         int nextHomeCheck;
         int nextCamp;
@@ -218,6 +219,7 @@ public final class IndependentAutonomy {
         s.brain.interrupt(now);
         SocietyBotsMod.cancelSurvivalDecision(s.bot.getUuid());
         s.skill = skill;
+        s.waitingForScout = false;
         s.skillDeadline = now + 6000;
         s.harvested = 0;
         s.initialTimber = timber(s.bot);
@@ -228,6 +230,7 @@ public final class IndependentAutonomy {
     private static void finishSkill(Session s, Status status, String reason, int now) {
         if (s.skill != null) {
             if (s.skill == Skill.EXPLORE_WILDERNESS && status != Status.SUCCESS) s.scout.coolDown(now);
+            s.scout.substituteFinished(s.skill, status, now);
             s.result = new SurvivalSkills.Result(s.skill, status, reason, now);
             LOG.info("SB_SKILL bot={} skill={} status={} reason={}", s.bot.getName().getString(), s.skill.id(), status, reason);
             if (status != Status.SUCCESS) {
@@ -455,6 +458,16 @@ public final class IndependentAutonomy {
 
     private static void think(Session s, int now) {
         boolean running = s.skill != null || s.job != null || s.drops != null;
+        if (!running && s.waitingForScout) {
+            // Camp work can update next in the meantime; the scout deadline itself never slides.
+            s.next = s.scout.retryAt(now);
+            if (!IndependentAutonomyPolicy.ready(now, s.next) || preempted(s.bot)) return;
+            s.waitingForScout = false;
+            // Consume a fresh rules decision at expiry, including across the signed tick wrap.
+            applyDecision(s, s.brain.rules(now, snapshot(s, now), "scout_retry"));
+            return;
+        }
+        if (!running && !IndependentAutonomyPolicy.ready(now, s.next)) return;
         if (!s.brain.ready(now, running, preempted(s.bot), lastSkillResult(s.bot))) return;
         var snapshot = snapshot(s, now);
         if (!SocietyBotsMod.survivalModelEnabled() || !s.brain.modelReady(now)) {
@@ -501,6 +514,14 @@ public final class IndependentAutonomy {
     private static void applyDecision(Session s, SurvivalBrain.Decision decision) {
         int now = s.world.getServer().getTicks();
         Skill selected = s.scout.automaticSkill(decision.choice().skill(), now, timber(s.bot), stage0Needed(s.bot));
+        if (selected == null) {
+            s.waitingForScout = true;
+            s.next = s.scout.retryAt(now);
+            s.blockReason = "scout_substitutes_exhausted";
+            LOG.info("SB_BRAIN bot={} source={} skill=none accepted=WAIT reason={} next_plan_tick={}",
+                    s.bot.getName().getString(), decision.source(), s.blockReason, s.next);
+            return;
+        }
         // requestSkill rechecks the live authority, self-care, inventory and execution gates.
         var result = requestSkill(s.bot, selected.id());
         if (result.status() != Status.RUNNING) s.blockReason = result.reason();
