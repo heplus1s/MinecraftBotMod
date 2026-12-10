@@ -15,7 +15,7 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Offline Case1 y=89: local failures share the existing scout window, never a fresh retry loop. */
+/** Offline Case1 y=89: fixed scout windows and persistent local substitute admission. */
 class IndependentAutonomyScoutChopSpinTest {
     private static final BlockPos FAILED = new BlockPos(198, 89, 163);
     private static final int[] START_TICKS = {2000, Integer.MAX_VALUE - 50};
@@ -94,9 +94,9 @@ class IndependentAutonomyScoutChopSpinTest {
             }
             assertEquals(Skill.EXPLORE_WILDERNESS,
                     scout.automaticSkill(Skill.EXPLORE_WILDERNESS, now + 1200, 0, true));
-            assertEquals(Skill.CHOP_TREE, scout.automaticSkill(Skill.CHOP_TREE, now + 1200, 0, true));
+            assertEquals(Skill.EXPLORE_WILDERNESS, scout.automaticSkill(Skill.CHOP_TREE, now + 1200, 0, true));
             assertTrue(IndependentAutonomyPolicy.ready(now + 1200, scout.retryAt(now + 1200)));
-            assertTrue(scout.available(FAILED.up(200), now + 1200));
+            assertFalse(scout.available(FAILED.up(200), now + 1200), "exhaustion retains the failed disk beyond the wait");
         }
     }
 
@@ -142,7 +142,7 @@ class IndependentAutonomyScoutChopSpinTest {
             assertFalse(scout.available(another.up(100), now + 1599), "each region still gets its entire 1200 ticks");
             assertTrue(scout.available(another.up(100), now + 1600));
             scout.coolDown(now + 1600);
-            assertEquals(Skill.CHOP_TREE, scout.automaticSkill(Skill.EXPLORE_WILDERNESS, now + 1640, 0, true));
+            assertEquals(Skill.CRAFT_AND_SMELT, scout.automaticSkill(Skill.EXPLORE_WILDERNESS, now + 1640, 0, true));
             assertEquals(now + 2800, scout.retryAt(now + 1640));
         }
     }
@@ -176,6 +176,8 @@ class IndependentAutonomyScoutChopSpinTest {
     @Test void productionFinishRecordsTheTerminalSkillBeforeItIsCleared() throws Exception {
         var ins = method("finishSkill").instructions.toArray();
         int record = callIndex(ins, "IndependentAutonomyScout", "substituteFinished");
+        assertTrue(callIndex(ins, "IndependentAutonomyScout", "observePosition")
+                < callIndex(ins, "IndependentAutonomyScout", "coolDown"));
         assertTrue(callIndex(ins, "IndependentAutonomyScout", "coolDown") < record);
         assertTrue(fieldIndex(ins, "skill", Opcodes.GETFIELD) < record);
         assertTrue(record < fieldIndex(ins, "skill", Opcodes.PUTFIELD));
@@ -188,6 +190,7 @@ class IndependentAutonomyScoutChopSpinTest {
         int admission = callIndex(ins, "IndependentAutonomyScout", "automaticSkill");
         int request = callIndex(ins, "IndependentAutonomy", "requestSkill");
         int deadline = callIndex(ins, "IndependentAutonomyScout", "retryAt");
+        assertTrue(callIndex(ins, "IndependentAutonomyScout", "observePosition") < admission);
         var guard = (JumpInsnNode) Arrays.stream(ins, admission + 1, request)
                 .filter(i -> i.getOpcode() == Opcodes.IFNONNULL).findFirst().orElseThrow();
         int accepted = Arrays.asList(ins).indexOf(guard.label);
@@ -209,6 +212,7 @@ class IndependentAutonomyScoutChopSpinTest {
         int rules = callIndex(ins, "SurvivalBrain", "rules");
         int resume = callIndex(ins, "IndependentAutonomy", "applyDecision");
         int brain = callIndex(ins, "SurvivalBrain", "ready");
+        assertTrue(callIndex(ins, "IndependentAutonomyScout", "observePosition") < waiting);
         assertTrue(waiting < deadline && deadline < fieldIndex(ins, "next", Opcodes.PUTFIELD));
         assertTrue(deadline < ready && ready < rules && rules < resume && resume < brain);
         assertTrue(callIndex(ins, "IndependentAutonomy", "preempted") < rules);
@@ -222,5 +226,11 @@ class IndependentAutonomyScoutChopSpinTest {
         var tick = method("tick").instructions.toArray();
         assertTrue(callIndex(tick, "IndependentAutonomy", "preempted") < callIndex(tick, "IndependentAutonomy", "think"));
         assertTrue(callIndex(tick, "IndependentAutonomy", "campStep") < callIndex(tick, "IndependentAutonomy", "think"));
+    }
+
+    @Test void productionRouteFailureObservesItsActualLocaleBeforeDeferringTheTarget() throws Exception {
+        var ins = method("fail").instructions.toArray();
+        assertTrue(callIndex(ins, "IndependentAutonomyScout", "observePosition")
+                < callIndex(ins, "IndependentAutonomyScout", "routeFailed"));
     }
 }

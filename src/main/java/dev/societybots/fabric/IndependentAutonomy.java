@@ -228,6 +228,7 @@ public final class IndependentAutonomy {
     }
 
     private static void finishSkill(Session s, Status status, String reason, int now) {
+        s.scout.observePosition(s.bot.getBlockPos(), now);
         if (s.skill != null) {
             if (s.skill == Skill.EXPLORE_WILDERNESS && status != Status.SUCCESS) s.scout.coolDown(now);
             s.scout.substituteFinished(s.skill, status, now);
@@ -457,6 +458,7 @@ public final class IndependentAutonomy {
     }
 
     private static void think(Session s, int now) {
+        s.scout.observePosition(s.bot.getBlockPos(), now);
         boolean running = s.skill != null || s.job != null || s.drops != null;
         if (!running && s.waitingForScout) {
             // Camp work can update next in the meantime; the scout deadline itself never slides.
@@ -513,6 +515,7 @@ public final class IndependentAutonomy {
 
     private static void applyDecision(Session s, SurvivalBrain.Decision decision) {
         int now = s.world.getServer().getTicks();
+        s.scout.observePosition(s.bot.getBlockPos(), now);
         Skill selected = s.scout.automaticSkill(decision.choice().skill(), now, timber(s.bot), stage0Needed(s.bot));
         if (selected == null) {
             s.waitingForScout = true;
@@ -1332,6 +1335,7 @@ public final class IndependentAutonomy {
 
     private static void fail(Session s, Job job, int now) {
         s.blockReason = "target_failed_or_changed";
+        s.scout.observePosition(s.bot.getBlockPos(), now);
         if (job.goal() == Goal.SCOUT) s.scout.routeFailed(job.target(), now);
         else defer(s, job.target(), now);
         s.stop();
