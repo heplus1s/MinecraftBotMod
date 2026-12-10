@@ -1,0 +1,220 @@
+package dev.societybots.fabric;
+
+import dev.societybots.survival.*;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
+import net.minecraft.block.*;
+import net.minecraft.item.BlockItem;
+import net.minecraft.item.ItemStack;
+import net.minecraft.registry.tag.BlockTags;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.*;
+import net.minecraft.util.math.*;
+import net.minecraft.world.RaycastContext;
+
+/** Main-thread snapshot capture and revalidated motor. The new work route never searches through WorkWalk. */
+final class SurvivalWalk {
+    enum Result { MOVING, REACHED, BLOCKED }
+    private final ServerPlayerEntity bot;
+    private final ServerWorld world;
+    private final CarpetMotion motion;
+    private final BlockPos target;
+    private final boolean interaction;
+    private final ProgressWatch progress=new ProgressWatch();
+    private Predicate<BlockPos> gate=p->true;
+    private final Map<CellPos,BlockSnapshot.Cell> capture=new HashMap<>();
+    private final ArrayDeque<BlockPos> scaffoldDebt;
+    private CellPos origin,goal;
+    private int captureIndex,step;
+    private CompletableFuture<PathGateway.Plan> future;
+    private BlockSnapshot snapshot;
+    private PathGateway.Plan plan;
+    private long deadline,lastAction=-1,pausedAt=-1;
+    private BlockPos breaking;
+    private float dig;
+    private boolean stopped;
+    private ScaffoldUp scaffoldUp;
+    private CellPos scaffoldFrom;
+    private static final int R=7,LOW=-3,HIGH=5,SIDE=2*R+1,VOLUME=SIDE*SIDE*(HIGH-LOW+1);
+
+    private SurvivalWalk(ServerPlayerEntity bot,BlockPos target,boolean interaction,CarpetMotion motor) {
+        this.bot=bot;this.world=bot.getServerWorld();this.target=target.toImmutable();this.interaction=interaction;this.motion=motor;
+        scaffoldDebt=SurvivalScaffolds.debt(bot);
+        deadline=bot.getServer().getTicks()+1600;
+        resume();
+    }
+    static CellPos cell(BlockPos p) { return new CellPos(p.getX(),p.getY(),p.getZ()); }
+    static BlockPos block(CellPos p) { return new BlockPos(p.x(),p.y(),p.z()); }
+    static Optional<SurvivalWalk> toExactPoint(ServerPlayerEntity bot,BlockPos p) { return open(bot,p,false); }
+    static Optional<SurvivalWalk> toPoint(ServerPlayerEntity bot,BlockPos p) { return open(bot,p,false); }
+    static Optional<SurvivalWalk> toInteraction(ServerPlayerEntity bot,BlockPos p) { return open(bot,p,true); }
+    private static Optional<SurvivalWalk> open(ServerPlayerEntity bot,BlockPos p,boolean interaction) {
+        if(!loaded(bot.getServerWorld(),p)) return Optional.empty();
+        return CarpetMotion.open(bot).map(m->new SurvivalWalk(bot,p,interaction,m));
+    }
+    SurvivalWalk restrict(Predicate<BlockPos> allowed) { gate=allowed;return this; }
+    boolean prepareScout() { return loaded(world,target) && gate.test(target); }
+    BlockPos destination() { return target; }
+    void stop() { motion.stop();stopped=true;if(future!=null) future.cancel(false);future=null;plan=null;snapshot=null;capture.clear();captureIndex=0; }
+    void pause() { motion.stop();if(pausedAt<0) pausedAt=bot.getServer().getTicks(); }
+    void resume() { if(pausedAt>=0) { deadline+=bot.getServer().getTicks()-pausedAt;pausedAt=-1; } progress.resume(bot.getServer().getTicks(),bot.getX(),bot.getY(),bot.getZ());stopped=false; }
+    private boolean arrived() {
+        return interaction?reachable(bot,target):bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(target))<0.12 && liveFooting(bot.getX(),bot.getY(),bot.getZ());
+    }
+    Result tick() {
+        if(!world.getServer().isOnThread()) throw new IllegalStateException("motor off thread");
+        long now=bot.getServer().getTicks();
+        if(stopped || !SocietyBotsMod.isRegisteredOrdinary(bot) || !bot.isAlive() || bot.getServerWorld()!=world || bot.hasVehicle() || now>=deadline) return Result.BLOCKED;
+        if(bot.isOnGround() && !liveFooting(bot.getX(),bot.getY(),bot.getZ())) return Result.BLOCKED;
+        if(arrived()) { motion.stop();return Result.REACHED; }
+        if(progress.stalled(now,bot.getX(),bot.getY(),bot.getZ(),breaking!=null,dig)) return Result.BLOCKED;
+        var runtime=SurvivalRuntime.of(bot.getServer());
+        if(plan==null) {
+            if(future!=null) {
+                if(!future.isDone()) return Result.MOVING;
+                if(future.isCancelled() || future.isCompletedExceptionally()) return Result.BLOCKED;
+                plan=future.getNow(null);future=null;step=0;
+                if(plan!=null && plan.status()==PathGateway.Status.BUDGET_EXHAUSTED && plan.steps().isEmpty()) {
+                    // Queue/token backpressure is not evidence that a resource is unreachable.
+                    future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),runtime.budget);
+                    plan=null;progress.resume(now,bot.getX(),bot.getY(),bot.getZ());return Result.MOVING;
+                }
+                snapshot=null;
+                if(plan==null || plan.steps().isEmpty()) return Result.BLOCKED;
+            } else {
+                capture(runtime);
+                return Result.MOVING;
+            }
+        }
+        if(step>=plan.steps().size()) { plan=null;capture.clear();captureIndex=0;return Result.MOVING; }
+        var edge=plan.steps().get(step);var to=block(edge.to());
+        if(!allowed(to) || !allowed(to.up())) return Result.BLOCKED;
+        if(bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(to))<0.10 && liveFooting(bot.getX(),bot.getY(),bot.getZ())) {
+            motion.stop();step++;breaking=null;dig=0;return Result.MOVING;
+        }
+        // Every edge is checked again against the live world; stale snapshots cannot grant authority.
+        for(CellPos p:edge.clear()) if(!world.getBlockState(block(p)).getCollisionShape(world,block(p)).isEmpty()) {
+            motion.stop();return clear(block(p),runtime,now)?Result.MOVING:Result.BLOCKED;
+        }
+        if(!bodyClear(to) || !bodyClear(to.up())) return Result.BLOCKED;
+        if(edge.primitive()==MovePrimitive.ASCEND && !bodyClear(block(edge.from()).up(2))) return Result.BLOCKED;
+        if(edge.primitive()==MovePrimitive.DESCEND && !bodyClear(to.up(2))) return Result.BLOCKED;
+        if(edge.primitive()==MovePrimitive.PILLAR) {
+            if(world.getBlockState(block(edge.from())).isOf(Blocks.DIRT) && scaffoldDebt.contains(block(edge.from()))) {
+                motion.jump(false);return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:Result.BLOCKED;
+            }
+            if(!world.getBlockState(block(edge.from())).isAir()) return Result.BLOCKED;
+            if(!edge.from().equals(scaffoldFrom)) { scaffoldFrom=edge.from();scaffoldUp=new ScaffoldUp(to.getY()); }
+            boolean[] legal={true};
+            scaffoldUp.tickTree(new ScaffoldUp.Context() {
+                public int height() { return scaffoldDebt.contains(block(edge.from()))?to.getY():edge.from().y(); }
+                public boolean pillar() { legal[0]=SurvivalScaffolds.pillar(bot,block(edge.from()),motion,runtime.budget);return legal[0]; }
+                public boolean tearLast() { return false; }
+                public boolean hasDebt() { return !scaffoldDebt.isEmpty(); }
+            });
+            return legal[0]?Result.MOVING:Result.BLOCKED;
+        }
+        if(!liveFooting(to.getX()+0.5,to.getY(),to.getZ()+0.5)) return Result.BLOCKED;
+        if(!sweptSupport(edge)) return Result.BLOCKED;
+        return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:Result.BLOCKED;
+    }
+    private boolean sweptSupport(PathGateway.Step edge) {
+        // Horizontal traverse is filtered at both endpoints and the crossing, using the entity's real AABB.
+        if(edge.primitive()!=MovePrimitive.WALK) return true;
+        var from=block(edge.from());
+        return liveFooting((from.getX()+edge.to().x()+1)/2d,from.getY(),(from.getZ()+edge.to().z()+1)/2d);
+    }
+    private void capture(SurvivalRuntime runtime) {
+        if(captureIndex==0) {
+            origin=cell(bot.getBlockPos());goal=segmentGoal();capture.clear();
+            if(goal==null) { stopped=true;return; }
+        }
+        // Snapshot copying shares the global scan pool with target recognition and flood blacklisting.
+        int copied=0;
+        while(captureIndex<VOLUME && copied<96 && runtime.budget.scan()) {
+            int index=captureIndex++,x=index%SIDE-R,z=(index/SIDE)%SIDE-R,y=index/(SIDE*SIDE)+LOW;
+            CellPos p=origin.add(x,y,z);capture.put(p,sample(block(p)));copied++;
+        }
+        if(captureIndex==VOLUME) {
+            if(cell(bot.getBlockPos()).distanceSquared(origin)>4) { captureIndex=0;return; }
+            snapshot=new BlockSnapshot(capture);
+            future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),runtime.budget);
+            capture.clear();captureIndex=0;
+        }
+    }
+    private CellPos segmentGoal() {
+        CellPos end=cell(target);
+        if(interaction && origin.distanceSquared(end)<64) {
+            // A cheap visible stance check; all graph searching is left to the async gateway.
+            CellPos best=null;double distance=Double.POSITIVE_INFINITY;
+            for(Direction d:Direction.Type.HORIZONTAL) for(int dy=-1;dy<=1;dy++) {
+                BlockPos p=target.offset(d).up(dy);
+                if(!allowed(p) || !bodyClear(p) || !bodyClear(p.up()) || !liveFooting(p.getX()+0.5,p.getY(),p.getZ()+0.5)) continue;
+                Vec3d eye=Vec3d.ofBottomCenter(p).add(0,bot.getStandingEyeHeight(),0);
+                var hit=world.raycast(new RaycastContext(eye,Vec3d.ofCenter(target),RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,bot));
+                if(hit.getType()!=HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) continue;
+                double score=cell(p).distanceSquared(origin);if(score<distance) { distance=score;best=cell(p); }
+            }
+            if(best!=null) return best;
+            if(end.y()>origin.y()+1 && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
+            return null;
+        }
+        int dx=end.x()-origin.x(),dz=end.z()-origin.z();double scale=Math.max(1,Math.max(Math.abs(dx),Math.abs(dz))/5d);
+        int x=origin.x()+(int)Math.round(dx/scale),z=origin.z()+(int)Math.round(dz/scale);
+        for(int dy:new int[]{0,1,-1,2,-2,3}) {
+            CellPos p=new CellPos(x,origin.y()+dy,z);var b=block(p);
+            if(allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance()) && liveFooting(x+0.5,p.y(),z+0.5)) return p;
+        }
+        // Vertical crowns use a bounded pillar segment, with explicit temporary debt.
+        if(dx==0 && dz==0 && end.y()>origin.y() && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
+        return null;
+    }
+    private BlockSnapshot.Cell sample(BlockPos p) {
+        if(!allowed(p)) return BlockSnapshot.Cell.DENIED;
+        var state=world.getBlockState(p);
+        if(!world.getFluidState(p).isEmpty() || state.isOf(Blocks.MAGMA_BLOCK) || state.isOf(Blocks.CACTUS) || state.isOf(Blocks.FIRE) || state.isOf(Blocks.CAMPFIRE)) return BlockSnapshot.Cell.DENIED;
+        List<BlockSnapshot.Surface> surfaces=state.getCollisionShape(world,p).getBoundingBoxes().stream()
+            .map(b->new BlockSnapshot.Surface(b.minX,b.maxX,b.maxY,b.minZ,b.maxZ)).toList();
+        boolean pass=state.getCollisionShape(world,p).isEmpty();
+        double clear=soft(state) && IndependentAutonomy.mayHarvest(bot,p)?Math.max(1,1d/Math.max(0.0001,state.calcBlockBreakingDelta(bot,world,p))):Double.POSITIVE_INFINITY;
+        return new BlockSnapshot.Cell(pass,clear,surfaces,state.isAir() && IndependentAutonomy.mayHarvest(bot,p));
+    }
+    private boolean allowed(BlockPos p) { return loaded(world,p) && gate.test(p) && LandAuthority.mayTraverse(bot,p); }
+    private boolean bodyClear(BlockPos p) { return allowed(p) && world.getFluidState(p).isEmpty() && world.getBlockState(p).getCollisionShape(world,p).isEmpty(); }
+    static boolean soft(BlockState s) { return s.isIn(BlockTags.LEAVES) && s.contains(LeavesBlock.PERSISTENT) && !s.get(LeavesBlock.PERSISTENT) || s.isOf(Blocks.GRASS) || s.isOf(Blocks.TALL_GRASS) || s.isOf(Blocks.FERN) || s.isOf(Blocks.SNOW); }
+    private boolean clear(BlockPos p,SurvivalRuntime runtime,long now) {
+        var state=world.getBlockState(p);
+        if(!soft(state) || !IndependentAutonomy.mayHarvest(bot,p) || !world.canPlayerModifyAt(bot,p) || !reachable(bot,p)) return false;
+        if(!p.equals(breaking)) { breaking=p;dig=0; }
+        if(lastAction==now || !runtime.budget.action(bot.getUuid())) return true;
+        lastAction=now;float delta=state.calcBlockBreakingDelta(bot,world,p);if(delta<=0) return false;dig+=delta;
+        bot.swingHand(Hand.MAIN_HAND,true);
+        if(dig>=1) { if(!bot.interactionManager.tryBreakBlock(p)) return false;breaking=null;dig=0; }
+        return true;
+    }
+    private boolean liveFooting(double x,double y,double z) {
+        return BlockSnapshot.supportedCorners(x,z,(cx,cz)->{
+            BlockPos below=BlockPos.ofFloored(cx,y-0.001,cz);
+            if(!allowed(below) || !world.getFluidState(below).isEmpty()) return false;
+            var state=world.getBlockState(below);
+            if(state.getBlock() instanceof FallingBlock || state.isOf(Blocks.MAGMA_BLOCK)) return false;
+            return state.getCollisionShape(world,below).getBoundingBoxes().stream().anyMatch(b->
+                cx>=below.getX()+b.minX && cx<=below.getX()+b.maxX && cz>=below.getZ()+b.minZ && cz<=below.getZ()+b.maxZ && Math.abs(y-below.getY()-b.maxY)<0.02);
+        })>=3;
+    }
+    static boolean loaded(ServerWorld world,BlockPos p) { return WalkTerrain.loaded(world,p); }
+    static boolean loadedBetween(ServerWorld world,BlockPos a,BlockPos b) {
+        for(int x=Math.min(a.getX(),b.getX())>>4;x<=Math.max(a.getX(),b.getX())>>4;x++)
+            for(int z=Math.min(a.getZ(),b.getZ())>>4;z<=Math.max(a.getZ(),b.getZ())>>4;z++) if(!world.getChunkManager().isChunkLoaded(x,z)) return false;
+        return true;
+    }
+    static boolean reachable(ServerPlayerEntity bot,BlockPos p) {
+        var w=bot.getServerWorld();
+        if(!loaded(w,p) || !loadedBetween(w,bot.getBlockPos(),p) || bot.getEyePos().squaredDistanceTo(Vec3d.ofCenter(p))>16) return false;
+        var hit=w.raycast(new RaycastContext(bot.getEyePos(),Vec3d.ofCenter(p),RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,bot));
+        return hit.getType()==HitResult.Type.BLOCK && hit.getBlockPos().equals(p);
+    }
+}

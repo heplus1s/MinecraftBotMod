@@ -86,6 +86,9 @@ final class ResidentSurvival {
                     bot.getHungerManager().getFoodLevel(), bot.getHealth());
     }
 
+    static boolean safetyActive(ServerPlayerEntity bot) { return urgentDanger(bot); }
+    static boolean fleeActive(ServerPlayerEntity bot) { return !threats(bot).isEmpty(); }
+
     static boolean blocksAutonomy(ServerPlayerEntity bot) {
         int hunger = bot.getHungerManager().getFoodLevel();
         return busy(bot.getServer(), bot.getUuid()) || urgentDanger(bot) || !threats(bot).isEmpty()

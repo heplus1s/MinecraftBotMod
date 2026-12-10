@@ -274,10 +274,14 @@ public final class LightUnitEconomy {
                   LightUnitLedger.Sale var14 = new LightUnitLedger.Sale(var0.getUuid(), UUID.randomUUID(), UUID.randomUUID(), var5, var2 == 14);
                   if (!HouseholdBank.authorizeLight(var0, var14.contract(), var8.id(), var5 + 87120000L)) {
                      yield "买方家庭账户未授权，未扣款。";
+                  } else if(var8.owner()==null && !HouseholdBank.authorizeLightPurchase(var0,var14.contract(),var14.operation(),var8.id(),var5+87120000L)) {
+                     HouseholdBank.revokeUnusedLight(var0,var14.contract());
+                     yield "买方家庭买价未授权，未扣款。";
                   } else {
                      LightUnitLedger.Unit var15 = var8.stage(var14);
                      if (!var7.replace(var8, var15)) {
                         HouseholdBank.revokeUnusedLight(var0, var14.contract());
+                        if(var8.owner()==null) HouseholdBank.revokeLightPurchase(var0,var14.contract(),var14.operation(),var8.id());
                         yield "交割未保存，未扣款。";
                      } else {
                         boolean var16 = settle(var4, var7, var15);
@@ -747,7 +751,22 @@ public final class LightUnitEconomy {
          Method var5 = var3.botBuyer() ? LightUnitEconomy.PersonalApi.POST : LightUnitEconomy.SaleApi.POST;
          String var6 = LightUnitEconomy.SaleApi.call(var4, var0, var2);
          if ("NOT_FOUND".equals(var6)) {
-            var6 = LightUnitEconomy.SaleApi.call(var5, var0, var2);
+            if(!var3.botBuyer() && var2.owner()==null) {
+               // A persisted debit survives capture expiry, disconnects, and a crash before ownership was saved.
+               var6=HouseholdBank.lightPurchaseReceipt(var0,var3.buyer(),var3.contract(),var3.operation(),var2.id());
+               if("NOT_FOUND".equals(var6)) {
+                  int authority=saleAuthority(var0,var2.id(),var2.id(),var2.contract(),var3.buyer(),var3.contract(),var3.operation());
+                  var6=authority==3?HouseholdBank.lightPurchase(var0,var3.buyer(),var3.contract(),var3.operation(),var2.id()):"DENIED";
+               }
+            } else var6 = LightUnitEconomy.SaleApi.call(var5, var0, var2);
+         }
+         // Declines are terminal for this exact operation. Grants are revoked only by the authenticated owner.
+         if(!var3.botBuyer() && var2.owner()==null && ("INSUFFICIENT".equals(var6) || "DENIED".equals(var6))) {
+            var buyer=var0.getPlayerManager().getPlayer(var3.buyer());
+            if(buyer!=null) {
+               HouseholdBank.revokeLightPurchase(buyer,var3.contract(),var3.operation(),var2.id());
+               HouseholdBank.revokeUnusedLight(buyer,var3.contract());
+            }
          }
 
          return settle(var1, var2, var6, var0.getOverworld().getTime(), unit -> refreshLoaded(var0, unit));

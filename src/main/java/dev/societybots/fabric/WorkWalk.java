@@ -25,6 +25,8 @@ import net.minecraft.world.RaycastContext;
 import net.minecraft.world.RaycastContext.FluidHandling;
 import net.minecraft.world.RaycastContext.ShapeType;
 
+/** @deprecated Legacy explicit-work adapter. Survival autonomy uses SurvivalWalk / PathGateway. */
+@Deprecated
 final class WorkWalk {
    private final ServerPlayerEntity bot;
    private final Vec3d observationStart;

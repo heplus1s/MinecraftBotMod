@@ -171,7 +171,7 @@ class OccupationInstructionMatrixTest {
         calls("fabric/IndependentAutonomy","saleAuthorized","fabric/StaffEconomy$Snapshot","civilianWork");
         calls("fabric/IndependentAutonomy","saleAuthorized","fabric/StaffEconomy$SignedWorker","contract");
         calls("fabric/IndependentAutonomy","plan","fabric/IndependentAutonomy","considerMarket");
-        calls("fabric/IndependentAutonomy","considerMarket","fabric/WorldCounters","nearbyShopStand");
+        calls("fabric/IndependentAutonomy","considerMarket","fabric/WorldCounters","nearbySurvivalShopStand");
         calls("fabric/IndependentAutonomy","sell","core/ShopOutputSale","sell");
     }
     @Test void row09HouseholdStewardStatusQuery() throws Exception {

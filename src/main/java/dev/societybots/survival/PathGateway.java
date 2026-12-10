@@ -1,0 +1,87 @@
+package dev.societybots.survival;
+import java.util.*;
+import java.util.concurrent.*;
+/** Original bounded A*: worker closures contain snapshots and values exclusively. */
+public final class PathGateway implements AutoCloseable {
+    public enum Status { FOUND, FAIL, BUDGET_EXHAUSTED }
+    public record Step(CellPos from,CellPos to,MovePrimitive primitive,List<CellPos> clear,double cost) {
+        public Step { clear=List.copyOf(clear); }
+    }
+    public record Plan(Status status,List<Step> steps,int expansions) { public Plan { steps=List.copyOf(steps); } }
+    public record Request(CellPos start,CellPos goal,int nodeLimit,int pillars) {
+        public Request { if(nodeLimit<1 || nodeLimit>2048 || pillars<0) throw new IllegalArgumentException(); }
+    }
+    private record State(CellPos pos,int pillars) {}
+    private record Open(State state,double g,double f,long order) {}
+    private record Link(State parent,Step step) {}
+    private final ThreadPoolExecutor pool;
+    public PathGateway() {
+        int threads=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()-1));
+        pool=new ThreadPoolExecutor(threads,threads,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(64),r->{
+            Thread t=new Thread(r,"societybots-path");t.setDaemon(true);return t;
+        },new ThreadPoolExecutor.AbortPolicy());
+    }
+    public int queueDepth() { return pool.getQueue().size(); }
+    public CompletableFuture<Plan> submit(BlockSnapshot snapshot,Request request,TickBudget budget) {
+        try { return CompletableFuture.supplyAsync(()->search(snapshot,request,budget),pool); }
+        catch(RejectedExecutionException busy) { return CompletableFuture.completedFuture(new Plan(Status.BUDGET_EXHAUSTED,List.of(),0)); }
+    }
+    public static double baseCost(MovePrimitive move) {
+        return switch(move) { case WALK->20.0/4.317; case ASCEND->8; case DESCEND->7; case PILLAR->14; };
+    }
+    public static Step edge(BlockSnapshot s,CellPos from,CellPos to,MovePrimitive move,int pillars) {
+        int dy=to.y()-from.y(),horizontal=Math.abs(to.x()-from.x())+Math.abs(to.z()-from.z());
+        if(!switch(move) { case WALK->horizontal==1 && dy==0;case ASCEND->horizontal==1 && dy==1;
+            case DESCEND->horizontal==1 && dy==-1;case PILLAR->horizontal==0 && dy==1 && pillars>0; }) return null;
+        if(!s.stand(from) || move!=MovePrimitive.PILLAR && !s.stand(to)) return null;
+        if(move==MovePrimitive.PILLAR && !s.cell(from).placeable()) return null;
+        LinkedHashSet<CellPos> body=new LinkedHashSet<>(List.of(to,to.add(0,1,0)));
+        if(move==MovePrimitive.ASCEND || move==MovePrimitive.PILLAR) body.add(from.add(0,2,0));
+        if(move==MovePrimitive.DESCEND) body.add(to.add(0,2,0));
+        double cost=baseCost(move); List<CellPos> clear=new ArrayList<>();
+        for(CellPos p:body) {
+            double ticks=s.cell(p).clearance();
+            if(!Double.isFinite(ticks)) return null;
+            if(ticks>0) { cost+=ticks*1.5;clear.add(p); }
+        }
+        return new Step(from,to,move,clear,cost);
+    }
+    private static double heuristic(CellPos p,CellPos goal) { return Math.max((Math.abs(p.x()-goal.x())+Math.abs(p.z()-goal.z()))*baseCost(MovePrimitive.WALK),Math.abs(p.y()-goal.y())*7); }
+    public static Plan search(BlockSnapshot s,Request req,TickBudget budget) {
+        var open=new PriorityQueue<Open>(Comparator.comparingDouble(Open::f).thenComparingLong(Open::order));
+        Map<State,Double> scores=new HashMap<>();Map<State,Link> links=new HashMap<>();
+        State start=new State(req.start,0),best=start; double bestH=heuristic(start.pos,req.goal);long order=0;int nodes=0;
+        scores.put(start,0d);open.add(new Open(start,0,bestH,order++));Status status=Status.FAIL;
+        while(!open.isEmpty() && !Thread.currentThread().isInterrupted()) {
+            if(nodes>=req.nodeLimit || !budget.node()) { status=Status.BUDGET_EXHAUSTED;break; }
+            Open at=open.remove();if(at.g>scores.getOrDefault(at.state,Double.POSITIVE_INFINITY)) continue;nodes++;
+            double h=heuristic(at.state.pos,req.goal);
+            if(h<bestH) { bestH=h;best=at.state; }
+            if(at.state.pos.equals(req.goal)) { best=at.state;status=Status.FOUND;break; }
+            for(int[] d:new int[][]{{1,0},{-1,0},{0,1},{0,-1},{0,0}}) {
+                for(MovePrimitive move:MovePrimitive.values()) {
+                    boolean pillar=move==MovePrimitive.PILLAR;
+                    if(pillar!=(d[0]==0 && d[1]==0)) continue;
+                    int dy=move==MovePrimitive.WALK?0:move==MovePrimitive.DESCEND?-1:1;
+                    CellPos to=at.state.pos.add(d[0],dy,d[1]);
+                    Step edge=edge(s,at.state.pos,to,move,req.pillars-at.state.pillars);
+                    // After a pillar the temporary support exists in the executor, not this immutable snapshot.
+                    // End this segment there and resnapshot before expanding beyond it.
+                    if(edge==null) continue;
+                    State next=new State(to,at.state.pillars+(pillar?1:0));double g=at.g+edge.cost;
+                    if(g>=scores.getOrDefault(next,Double.POSITIVE_INFINITY)) continue;
+                    scores.put(next,g);links.put(next,new Link(at.state,edge));
+                    if(pillar) { if(heuristic(to,req.goal)<bestH) { best=next;bestH=heuristic(to,req.goal); } if(to.equals(req.goal)) status=Status.FOUND; }
+                    else open.add(new Open(next,g,g+heuristic(to,req.goal),order++));
+                }
+            }
+            if(best.pos.equals(req.goal)) { status=Status.FOUND;break; }
+        }
+        List<Step> path=new ArrayList<>();
+        for(State p=best;!p.equals(start);) { Link link=links.get(p);if(link==null) break;path.add(link.step);p=link.parent; }
+        Collections.reverse(path);
+        if(status==Status.FAIL && !path.isEmpty()) status=Status.BUDGET_EXHAUSTED;
+        return new Plan(status,path,nodes);
+    }
+    @Override public void close() { pool.shutdownNow(); }
+}

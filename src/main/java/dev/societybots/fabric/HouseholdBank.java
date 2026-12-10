@@ -2,6 +2,7 @@ package dev.societybots.fabric;
 
 import dev.societybots.core.Employment;
 import dev.societybots.core.Payroll;
+import dev.societybots.core.HouseholdPurchase;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -76,6 +77,39 @@ public final class HouseholdBank implements Payroll.Bank {
 
    public static boolean authorizeLight(ServerPlayerEntity var0, UUID var1, UUID var2, long var3) {
       return authorize(var0, var1, var2, "note", BigDecimal.ONE, BigDecimal.valueOf(120L), var3);
+   }
+
+   public static boolean authorizeLightPurchase(ServerPlayerEntity buyer, UUID contract, UUID operation, UUID unit, long expires) {
+      var request=new HouseholdPurchase.Request(buyer.getUuid(),contract,operation,unit);
+      return authorize(buyer,request.mandate(),unit,request.currency(),request.amount(),request.amount(),expires);
+   }
+
+   public static boolean revokeLightPurchase(ServerPlayerEntity buyer, UUID contract, UUID operation, UUID unit) {
+      return revokeUnusedLight(buyer,new HouseholdPurchase.Request(buyer.getUuid(),contract,operation,unit).mandate());
+   }
+
+   /** Free-civilian buyout uses the household account as source, never the owner's personal balance. */
+   public static String lightPurchase(MinecraftServer server, UUID buyer, UUID contract, UUID operation, UUID unit) {
+      return lightPurchase(server,buyer,contract,operation,unit,true);
+   }
+   public static String lightPurchaseReceipt(MinecraftServer server, UUID buyer, UUID contract, UUID operation, UUID unit) {
+      return lightPurchase(server,buyer,contract,operation,unit,false);
+   }
+   private static String lightPurchase(MinecraftServer server, UUID buyer, UUID contract, UUID operation, UUID unit, boolean post) {
+      var bank=connect(server,buyer,contract);
+      if(bank==null) return "UNAVAILABLE";
+      var request=new HouseholdPurchase.Request(buyer,contract,operation,unit);
+      var adapter=new HouseholdPurchase.Bank() {
+         public String receipt(HouseholdPurchase.Request r) { return call(bank.api.receipt(),r); }
+         public String post(HouseholdPurchase.Request r) { return call(bank.api.post(),r); }
+         private String call(Method method,HouseholdPurchase.Request r) {
+            try {
+               Object result=method.invoke(null,server,r.addon(),r.owner(),r.purpose(),r.localKey(),r.mandate(),r.operation(),r.payee(),r.currency(),r.amount());
+               return result instanceof Enum<?> outcome?outcome.name():"UNAVAILABLE";
+            } catch(ReflectiveOperationException | RuntimeException | LinkageError error) { return "UNAVAILABLE"; }
+         }
+      };
+      return post?HouseholdPurchase.settle(request,adapter):adapter.receipt(request);
    }
 
    public static boolean revokeUnusedLight(ServerPlayerEntity var0, UUID var1) {

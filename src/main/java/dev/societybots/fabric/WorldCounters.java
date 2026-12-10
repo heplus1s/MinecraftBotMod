@@ -101,6 +101,33 @@ public final class WorldCounters {
         }
         return Optional.empty();
     }
+    static Optional<SurvivalWalk> nearbySurvivalShopStand(ServerPlayerEntity bot, java.util.function.Predicate<BlockPos> gate) {
+        if (!eligible(bot) || !FabricLoader.getInstance().isModLoaded("shopmod")) return Optional.empty();
+        var world = bot.getServerWorld();
+        var memory = rememberShops(bot);
+        for (var site : memory.recalled(world.getRegistryKey().getValue().toString(), bot.getX(), bot.getY(), bot.getZ())) {
+            if (!SurvivalWalk.loaded(world, new BlockPos(site.x(), site.y(), site.z()))) continue;
+            if (!(world.getEntity(site.marker()) instanceof InteractionEntity marker) || !marker.isAlive()
+                    || !marker.getCommandTags().contains(markerTag("shopmod"))
+                    || !registered(bot.getServer(), marker, CounterVisit.Service.SHOP)) {
+                memory.forget(site.marker());
+                continue;
+            }
+            for (var candidate : ShopCounterMemory.approaches(marker.getBlockX(), marker.getBlockY(), marker.getBlockZ())) {
+                var stand = new BlockPos(candidate.x(), candidate.y(), candidate.z());
+                if (!SurvivalWalk.loaded(world, stand) || !gate.test(stand) || !WalkTerrain.standable(world, stand)) continue;
+                var eye = new net.minecraft.util.math.Vec3d(stand.getX()+.5,
+                        WalkTerrain.floorY(world, stand)+bot.getStandingEyeHeight(), stand.getZ()+.5);
+                var target = marker.getBoundingBox().getCenter();
+                if (eye.squaredDistanceTo(target)>REACH*REACH || !SurvivalWalk.loadedBetween(world, stand, marker.getBlockPos())
+                        || world.raycast(new RaycastContext(eye,target,RaycastContext.ShapeType.COLLIDER,
+                            RaycastContext.FluidHandling.NONE,bot)).getType()!=HitResult.Type.MISS) continue;
+                var route = SurvivalWalk.toExactPoint(bot, stand);
+                if (route.isPresent()) return Optional.of(route.orElseThrow().restrict(gate));
+            }
+        }
+        return Optional.empty();
+    }
     /** For leisure routing: select an actual registered table, not arbitrary entity tags. No play/payment. */
     record ArcadeStop(UUID marker,BlockPos stand) {}
     static Optional<ArcadeStop> nearbyArcadeStand(ServerPlayerEntity bot) {

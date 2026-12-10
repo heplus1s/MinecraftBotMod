@@ -272,15 +272,15 @@ class IndependentAutonomyScoutY96Test {
         assertTrue(calls(method(autonomy, "finishSkill"), "IndependentAutonomyScout", "coolDown"));
         assertTrue(calls(method(autonomy, "chooseScout"), "IndependentAutonomyScout", "choose"));
         assertTrue(callbackCalls(method(autonomy, "chooseScout"), autonomy, "IndependentAutonomy", "prepareScout"));
-        assertTrue(calls(method(autonomy, "prepareScout"), "WorkWalk", "toExactPoint"));
-        assertTrue(callbackCalls(method(autonomy, "prepareScout"), autonomy, "WorkWalk", "restrict"));
-        assertTrue(calls(method(autonomy, "prepareScout"), "WorkWalk", "prepareScout"));
-        assertTrue(calls(method(autonomy, "prepareScout"), "WorkWalk", "stop"));
+        assertTrue(calls(method(autonomy, "prepareScout"), "SurvivalWalk", "toExactPoint"));
+        assertTrue(callbackCalls(method(autonomy, "prepareScout"), autonomy, "SurvivalWalk", "restrict"));
+        assertTrue(calls(method(autonomy, "prepareScout"), "SurvivalWalk", "prepareScout"));
+        assertTrue(calls(method(autonomy, "prepareScout"), "SurvivalWalk", "stop"));
         assertTrue(calls(method(autonomy, "stage0"), "IndependentAutonomy", "chooseScout"));
         assertTrue(calls(method(autonomy, "plan"), "IndependentAutonomyScout$Selection", "reason"), "exhaustion reaches terminal skill result");
         assertTrue(calls(method(autonomy, "plan"), "IndependentAutonomy", "finishSkill"));
         var advance = method(autonomy, "advance");
-        assertTrue(calls(advance, "WorkWalk", "tick"));
+        assertTrue(calls(advance, "SurvivalWalk", "tick"));
         assertTrue(calls(advance, "IndependentAutonomy", "fail"), "all BLOCKED route reasons take the scout failure gate");
     }
 }

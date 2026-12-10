@@ -49,8 +49,11 @@ final class CarpetMotion {
             return false;
         }
     }
+    void jump(boolean active) { bot.setJumping(active); }
+    void sneak(boolean active) { bot.setSneaking(active); }
     void stop() {
         bot.setJumping(false);
+        bot.setSneaking(false);
         try { api.stop.invoke(pack); }
         catch(ReflectiveOperationException | RuntimeException unavailable) {
             try { api.forward.invoke(pack,0f); api.strafe.invoke(pack,0f); }

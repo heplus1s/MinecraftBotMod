@@ -208,7 +208,7 @@ class CliffRidgeRoutingTest {
         var walk = code("WorkWalk");
         var autonomy = code("IndependentAutonomy");
         assertTrue(calls(method(autonomy, "chooseScout"), "IndependentAutonomyScout", "choose"));
-        assertTrue(calls(method(autonomy, "prepareScout"), "WorkWalk", "prepareScout"));
+        assertTrue(calls(method(autonomy, "prepareScout"), "SurvivalWalk", "prepareScout"));
         assertTrue(calls(method(walk, "prepareScout"), "WalkRoutes", "finish"));
         assertTrue(calls(method(walk, "recover"), "WalkRoutes", "ridge"));
         assertTrue(calls(method(walk, "tickObserved"), "WalkTerrain", "stepFailure"));
