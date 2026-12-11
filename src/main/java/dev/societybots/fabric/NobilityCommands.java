@@ -7,7 +7,6 @@ import dev.societybots.core.DiplomacyLedger;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import net.minecraft.entity.Entity;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -25,17 +24,6 @@ final class NobilityCommands {
    static LiteralArgumentBuilder<ServerCommandSource> command() {
       String var0 = "/botmod title";
       return CommandManager.literal("title")
-         .requires(var0x -> {
-            Entity var2;
-            if ((var2 = var0x.getEntity()) instanceof ServerPlayerEntity) {
-               ServerPlayerEntity var1 = (ServerPlayerEntity)var2;
-               if (LiveHiring.human(var1)) {
-                  return true;
-               }
-            }
-
-            return false;
-         })
          .executes(var0x -> info(var0x.getSource()))
          .then(CommandManager.literal("info").executes(var0x -> info(var0x.getSource())))
          .then(
@@ -107,6 +95,9 @@ final class NobilityCommands {
                )
          )
          .then(CommandManager.literal("help").executes(var1 -> {
+            if (human(var1.getSource()) == null) {
+               return 0;
+            }
             feedback(var1.getSource(), Text.literal(var0 + " info/list/inbox 查看；apply/grant/transfer/swap/appoint/peace 后加玩家名或 UUID。"));
             feedback(var1.getSource(), Text.literal(var0 + " crown/dismiss 操作本人；accept/reject/forward/approve 后加提案 UUID。"));
             feedback(var1.getSource(), Text.literal(var0 + " pact <ally|break|war|truce|invite|pledge|leave> <在线玩家名或 UUID>。"));
@@ -128,7 +119,8 @@ final class NobilityCommands {
    }
 
    private static int pact(ServerCommandSource source, String actionWord, String targetWord) {
-      if (!(source.getEntity() instanceof ServerPlayerEntity player) || !LiveHiring.human(player)) {
+      ServerPlayerEntity player = human(source);
+      if (player == null) {
          return 0;
       }
       DiplomacyLedger.Action action = pactAction(actionWord);
@@ -152,7 +144,10 @@ final class NobilityCommands {
    private static LiteralArgumentBuilder<ServerCommandSource> self(String var0, int var1) {
       return CommandManager.literal(var0).executes(var1x -> {
          ServerCommandSource var2 = var1x.getSource();
-         ServerPlayerEntity var3 = (ServerPlayerEntity)var2.getEntity();
+         ServerPlayerEntity var3 = human(var2);
+         if (var3 == null) {
+            return 0;
+         }
          return act(var2, var1, var3.getUuid());
       });
    }
@@ -168,6 +163,9 @@ final class NobilityCommands {
    private static LiteralArgumentBuilder<ServerCommandSource> proposal(String var0, int var1) {
       return CommandManager.literal(var0).then(CommandManager.argument("proposal", StringArgumentType.word()).executes(var1x -> {
          ServerCommandSource var2 = var1x.getSource();
+         if (human(var2) == null) {
+            return 0;
+         }
          UUID var3 = parseUuid(StringArgumentType.getString(var1x, "proposal"));
          if (var3 == null) {
             feedback(var2, Text.literal("请输入提案的 UUID，可用 /botmod title inbox 查看。"));
@@ -200,10 +198,12 @@ final class NobilityCommands {
    }
 
    private static int audience(ServerCommandSource var0, String var1, String var2, String var3) {
-      ServerPlayerEntity var4;
+      ServerPlayerEntity var4 = human(var0);
+      if (var4 == null) {
+         return 0;
+      }
       byte var10000;
       label40: {
-         var4 = (ServerPlayerEntity)var0.getEntity();
          String var6;
          switch ((var6 = var2.toLowerCase(Locale.ROOT)).hashCode()) {
             case -793145663:
@@ -258,9 +258,12 @@ final class NobilityCommands {
    }
 
    private static int person(ServerCommandSource var0, int var1, String var2) {
+      ServerPlayerEntity var4 = human(var0);
+      if (var4 == null) {
+         return 0;
+      }
       UUID var3 = parseUuid(var2);
       if (var3 == null) {
-         ServerPlayerEntity var4 = (ServerPlayerEntity)var0.getEntity();
          List var5 = LiveNobility.view(var4).subjects().stream().filter(var1x -> var1x.name().equalsIgnoreCase(var2)).toList();
          if (var5.size() != 1) {
             feedback(var0, Text.literal(var5.isEmpty() ? "找不到该主体，用 /botmod title list 查找。" : "主体同名，请从列表复制 UUID。"));
@@ -274,7 +277,11 @@ final class NobilityCommands {
    }
 
    private static int info(ServerCommandSource var0) {
-      LiveNobility.View var1 = LiveNobility.view((ServerPlayerEntity)var0.getEntity());
+      ServerPlayerEntity player = human(var0);
+      if (player == null) {
+         return 0;
+      }
+      LiveNobility.View var1 = LiveNobility.view(player);
       String var2 = var1.primeMinisterName().isBlank() ? "" : "  ·  首相：" + var1.primeMinisterName();
       feedback(var0, Text.literal(badge(var1.selfTitle()) + var2));
       if (!var1.criteriaHint().isBlank()) {
@@ -286,7 +293,11 @@ final class NobilityCommands {
    }
 
    private static int list(ServerCommandSource var0, int var1, boolean var2) {
-      LiveNobility.View var3 = LiveNobility.view((ServerPlayerEntity)var0.getEntity());
+      ServerPlayerEntity player = human(var0);
+      if (player == null) {
+         return 0;
+      }
+      LiveNobility.View var3 = LiveNobility.view(player);
       int var4 = var2 ? var3.applications().size() : var3.subjects().size();
       int var5 = Math.max(1, (var4 + 12 - 1) / 12);
       if (var1 > var5) {
@@ -332,17 +343,21 @@ final class NobilityCommands {
    }
 
    private static int act(ServerCommandSource var0, int var1, UUID var2) {
-      Entity var4;
-      if ((var4 = var0.getEntity()) instanceof ServerPlayerEntity) {
-         ServerPlayerEntity var3 = (ServerPlayerEntity)var4;
-         if (LiveHiring.human(var3)) {
-            feedback(var0, Text.literal(LiveNobility.action(var3, var1, var2)));
-            StaffNetwork.refreshTitles(var3);
-            return 1;
-         }
+      ServerPlayerEntity var3 = human(var0);
+      if (var3 == null) {
+         return 0;
       }
+      feedback(var0, Text.literal(LiveNobility.action(var3, var1, var2)));
+      StaffNetwork.refreshTitles(var3);
+      return 1;
+   }
 
-      return 0;
+   private static ServerPlayerEntity human(ServerCommandSource source) {
+      if (source.getEntity() instanceof ServerPlayerEntity player && LiveHiring.human(player)) {
+         return player;
+      }
+      feedback(source, Text.literal("爵位命令需要在线、存活的真人玩家（live human order required）。"));
+      return null;
    }
 
    private static String badge(String var0) {
