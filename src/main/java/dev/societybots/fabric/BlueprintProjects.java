@@ -1142,14 +1142,14 @@ public final class BlueprintProjects extends PersistentState {
                      BlueprintCatalog.Cell var10 = var6.cells.get(var8);
                      BlockPos var11 = var10.pos();
                      BlockState var12 = var10.state();
-                     if (var6.queue.ready(var8) && ready(var0, var6, var10, var7) && usable(var0, var11, var12)
+                     if (var6.queue.ready(var8) && ready(var0, var6, var10, var7) && usable(var0, var11, var12, var1)
                         )
                       {
                         BlockPos var13 = partner(var10);
                         int var14 = var13 == null ? -1 : var6.positions.get(var13);
                         BlockState var15 = var14 < 0 ? null : var6.cells.get(var14).state();
                         if ((var13 == null || !var6.hosted || ContractCompanions.allows(var0,var1.unitId(),var13)) && (var13 == null
-                           || usable(var0, var13, var15) && (!var6.autonomous || VillageSettlements.constructionClear(var0, var6.employer, var13)))) {
+                           || usable(var0, var13, var15, var1) && (!var6.autonomous || VillageSettlements.constructionClear(var0, var6.employer, var13)))) {
                            if (!throttle(var0, false, var13 == null ? 1 : 2)) return false;
                            var4.decrement(var3.count());
                            if (!var0.setBlockState(var11, var12, 2)) {
@@ -1211,7 +1211,7 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
-   static boolean placeHome(ServerWorld var0, BlueprintCatalog.Cell var1, BlueprintCatalog.Cell var2, ItemStack var3, Predicate<BlockPos> var4) {
+   static boolean placeHome(ServerWorld var0, BlueprintCatalog.Cell var1, BlueprintCatalog.Cell var2, ItemStack var3, Predicate<BlockPos> var4, LightUnitEntity placer) {
       BlockPos var5 = var1.pos();
       BlockState var6 = var1.state();
       int var7 = BlueprintCatalog.cost(var6);
@@ -1225,8 +1225,8 @@ public final class BlueprintProjects extends PersistentState {
             }
          }
 
-         if (var6.canPlaceAt(var0, var5) && usable(var0, var5, var6)) {
-            if (var2 == null || var4.test(var2.pos()) && usable(var0, var2.pos(), var2.state())) {
+         if (var6.canPlaceAt(var0, var5) && usable(var0, var5, var6, placer)) {
+            if (var2 == null || var4.test(var2.pos()) && usable(var0, var2.pos(), var2.state(), placer)) {
                var3.decrement(var7);
                if (!var0.setBlockState(var5, var6, 2)) {
                   var3.increment(var7);
@@ -1253,9 +1253,14 @@ public final class BlueprintProjects extends PersistentState {
       return partner(var0);
    }
 
-   private static boolean usable(ServerWorld var0, BlockPos var1, BlockState var2) {
+   private static boolean usable(ServerWorld var0, BlockPos var1, BlockState var2, Entity exclude) {
       return var0.getBlockState(var1).isAir() && var2.getCollisionShape(var0, var1).isEmpty()
-         || var0.getBlockState(var1).isAir() && var0.getOtherEntities(null, new Box(var1), var0x -> var0x.isAlive() && !var0x.isSpectator()).isEmpty();
+         || var0.getBlockState(var1).isAir() && !occupiedByOther(
+            var0.getOtherEntities(null, new Box(var1), var0x -> var0x.isAlive() && !var0x.isSpectator()), exclude);
+   }
+
+   static <T> boolean occupiedByOther(List<T> occupants, T exclude) {
+      return occupants.stream().anyMatch(occupant -> occupant != exclude);
    }
 
    public static ItemStack take(ServerWorld var0, LightUnitEntity var1, UUID var2, BlueprintProjects.Task var3) {

@@ -6,6 +6,7 @@ import dev.societybots.core.Payroll;
 import dev.societybots.core.PayrollJournal;
 import dev.societybots.core.Roster;
 import dev.societybots.militia.LightUnitEconomy;
+import dev.societybots.militia.LightUnitEntity;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -1690,7 +1691,8 @@ public final class VillageSettlements extends PersistentState {
                      && !BlueprintProjects.reserved(var0, var12)
                      && machineryClear(var0, var12)
                      && constructionClear(var0, var9, var12)) {
-                  if (!BlueprintProjects.placeHome(var0, var8, var11, var5, var4x -> homePermission(var0, var1, var2, var3, var4x))) {
+                  LightUnitEntity placer = var3 == 3 && var0.getEntity(var1) instanceof LightUnitEntity unit ? unit : null;
+                  if (!BlueprintProjects.placeHome(var0, var8, var11, var5, var4x -> homePermission(var0, var1, var2, var3, var4x), placer)) {
                      return false;
                   } else {
                      rememberConstruction(var0, var9, var4, var8.state());
