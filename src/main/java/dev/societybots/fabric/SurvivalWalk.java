@@ -151,28 +151,38 @@ final class SurvivalWalk {
         CellPos end=cell(target);
         if(interaction && origin.distanceSquared(end)<64) {
             // A cheap visible stance check; all graph searching is left to the async gateway.
-            CellPos best=null;double distance=Double.POSITIVE_INFINITY;
+            List<CellPos> candidates=new ArrayList<>();
             for(Direction d:Direction.Type.HORIZONTAL) for(int dy=-1;dy<=1;dy++) {
                 BlockPos p=target.offset(d).up(dy);
-                if(!allowed(p) || !bodyClear(p) || !bodyClear(p.up()) || !liveFooting(p.getX()+0.5,p.getY(),p.getZ()+0.5)) continue;
+                if(!allowed(p) || !bodyClear(p) || !bodyClear(p.up())) continue;
                 Vec3d eye=Vec3d.ofBottomCenter(p).add(0,bot.getStandingEyeHeight(),0);
                 var hit=world.raycast(new RaycastContext(eye,Vec3d.ofCenter(target),RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,bot));
                 if(hit.getType()!=HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) continue;
-                double score=cell(p).distanceSquared(origin);if(score<distance) { distance=score;best=cell(p); }
+                candidates.add(cell(p));
             }
+            candidates.sort(Comparator.comparingDouble(p->p.distanceSquared(origin)));
+            CellPos best=planningGoal(candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
             if(best!=null) return best;
             if(end.y()>origin.y()+1 && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
             return null;
         }
         int dx=end.x()-origin.x(),dz=end.z()-origin.z();double scale=Math.max(1,Math.max(Math.abs(dx),Math.abs(dz))/5d);
         int x=origin.x()+(int)Math.round(dx/scale),z=origin.z()+(int)Math.round(dz/scale);
+        List<CellPos> candidates=new ArrayList<>();
         for(int dy:new int[]{0,1,-1,2,-2,3}) {
             CellPos p=new CellPos(x,origin.y()+dy,z);var b=block(p);
-            if(allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance()) && liveFooting(x+0.5,p.y(),z+0.5)) return p;
+            if(allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance())) candidates.add(p);
         }
+        CellPos best=planningGoal(candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
+        if(best!=null) return best;
         // Vertical crowns use a bounded pillar segment, with explicit temporary debt.
         if(dx==0 && dz==0 && end.y()>origin.y() && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
         return null;
+    }
+    static CellPos planningGoal(List<CellPos> candidates,Predicate<CellPos> supported) {
+        for(CellPos p:candidates) if(supported.test(p)) return p;
+        // Geometry/authority already passed. Let A* validate snapshot support before the motor rechecks it live.
+        return candidates.isEmpty()?null:candidates.get(0);
     }
     private BlockSnapshot.Cell sample(BlockPos p) {
         if(!allowed(p)) return BlockSnapshot.Cell.DENIED;
