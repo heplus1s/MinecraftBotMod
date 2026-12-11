@@ -21,11 +21,11 @@ final class SurvivalRuntime {
         var r=of(server);long now=server.getTicks();
         if(now%20==0 && now!=r.lastProbe) {
             r.lastProbe=now;
-            // Read nodes before draining so a concurrent search cannot appear only in the node sample.
-            int nodeExpansions=r.budget.nodes();
+            // Drain node work before consuming the corresponding worker-load peak.
+            int nodeExpansions=r.budget.drainPeakNodes();
             LoggerFactory.getLogger("societybots-survival").info(
                 "SB_SURVIVAL mspt={} pathQueueDepth={} nodeExpansions={} blockScans={} motorActions={}",
-                server.getTickTime(),r.paths.drainPeakQueueDepth(),nodeExpansions,r.budget.scans(),r.budget.actions());
+                server.getTickTime(),r.paths.drainPeakQueueDepth(),nodeExpansions,r.budget.drainPeakScans(),r.budget.drainPeakActions());
         }
     }
     static void close(MinecraftServer server) { var r=SERVERS.remove(server);if(r!=null) r.paths.close(); }

@@ -50,12 +50,16 @@ class SurvivalEngineWiringTest {
     }
     @Test void survivalProbePublishesDrainedPathLoadPeak() throws Exception {
         requires("fabric/SurvivalRuntime","probe","PathGateway","drainPeakQueueDepth");
+        for(String metric:List.of("drainPeakNodes","drainPeakScans","drainPeakActions"))
+            requires("fabric/SurvivalRuntime","probe","TickBudget",metric);
         var probe=calls(code("fabric/SurvivalRuntime"),"probe");
         int nodes=-1,drain=-1;
         for(int i=0;i<probe.size();i++) {
-            if(probe.get(i).owner.endsWith("/TickBudget") && probe.get(i).name.equals("nodes")) nodes=i;
+            if(probe.get(i).owner.endsWith("/TickBudget") && probe.get(i).name.equals("drainPeakNodes")) nodes=i;
             if(probe.get(i).owner.endsWith("/PathGateway") && probe.get(i).name.equals("drainPeakQueueDepth")) drain=i;
         }
+        assertFalse(probe.stream().anyMatch(c->c.owner.endsWith("/TickBudget") && List.of("nodes","scans","actions").contains(c.name)),
+            "probe metrics must retain work performed between sampling ticks");
         assertTrue(nodes>=0 && drain>nodes,"read expansion tokens before consuming their worker's load peak");
     }
     @Test void transientCurrentFootingFailureCannotShortCircuitCaptureOrPendingPlan() throws Exception {
