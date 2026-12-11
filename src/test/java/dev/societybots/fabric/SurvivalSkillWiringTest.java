@@ -64,7 +64,8 @@ class SurvivalSkillWiringTest {
         requires("fabric/IndependentAutonomy","explicitOrder","pendingOrder","hasOrder","pendingChatOrder");
     }
     @Test void treeAndStairActionsRetainLiveSafetyAndVanillaConsumption() throws Exception {
-        requires("fabric/IndependentAutonomy","prepareTree","loaded","ownedOrUntouched","toInteraction");
+        requires("fabric/IndependentAutonomy","prepareTree","loaded","ownedOrUntouched");
+        requires("fabric/IndependentAutonomy","continueTree","toInteraction","restrict");
         requires("fabric/IndependentAutonomy","safeExcavation","ownedOrUntouched","mayPlacePublicRemains",
                 "noForeignConstructionInBand","loaded","getFluidState","hasBlockEntity");
         requires("fabric/IndependentAutonomy","chooseStair","safeExcavation","toExactPoint","getFluidState");

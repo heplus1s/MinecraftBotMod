@@ -35,6 +35,21 @@ class SurvivalEngineTest {
         p.resume(500,0,0,0);assertFalse(p.stalled(505,0,0,0,true,.1));assertFalse(p.stalled(514,0,0,0,true,.1));assertTrue(p.stalled(515,0,0,0,true,.1));
         p.resume(1000,0,0,0);assertFalse(p.stalled(1001,0,0,0,true,0));assertFalse(p.stalled(1100,.2,0,0,false,0));
     }
+    @Test void firstCutAfterRestAndApproachGetsItsOwnDigWindow() {
+        var p=new ProgressWatch();p.resume(0,0,71,0);
+        // A job can spend REST plus an async approach without calling the harvest watcher.
+        assertFalse(p.stalled(90,3,71,0,true,0),"arrival must not inherit an expired digging clock");
+        assertFalse(p.stalled(99,3,71,0,true,0));
+        assertTrue(p.stalled(100,3,71,0,true,0),"a genuinely stalled first cut remains bounded");
+    }
+    @Test void handChoppingCanAccumulateProgressAfterLongApproachAndResume() {
+        var p=new ProgressWatch();p.resume(0,0,71,0);
+        for(int tick=80;tick<200;tick++) assertFalse(p.stalled(tick,3,71,0,true,(tick-80)/150d));
+        p.resume(500,3,71,0);
+        assertFalse(p.stalled(550,3,71,0,true,0));
+        assertFalse(p.stalled(551,3,71,0,true,.01));
+        assertTrue(p.stalled(561,3,71,0,true,.01));
+    }
     Map<CellPos,BlockSnapshot.Cell> room() {
         var cells=new HashMap<CellPos,BlockSnapshot.Cell>();
         for(int x=-2;x<=3;x++) for(int z=-2;z<=2;z++) for(int y=0;y<5;y++) cells.put(new CellPos(x,y,z),y==0?BlockSnapshot.Cell.SOLID:BlockSnapshot.Cell.AIR);

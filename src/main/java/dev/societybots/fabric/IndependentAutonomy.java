@@ -17,6 +17,7 @@ import dev.societybots.core.IndependentAutonomyPolicy;
 import dev.societybots.core.HarvestPickupLedger;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -103,6 +104,7 @@ public final class IndependentAutonomy {
         int initialTimber;
         int initialResources;
         final Map<BlockPos, BlockState> tree = new LinkedHashMap<>();
+        final Set<BlockPos> treeWalkFailures=new HashSet<>();
         final Map<BlockPos,BlockState> treeSurvey=new HashMap<>();
         final Set<BlockPos> surveyed=new HashSet<>();
         final ArrayDeque<BlockPos> surveyQueue=new ArrayDeque<>();
@@ -389,7 +391,7 @@ public final class IndependentAutonomy {
         if(s.saleOwner!=null) s.gathered.clear();
         s.saleOwner=null; s.saleContract=null;
         s.skill = null;
-        s.tree.clear();s.treeSurvey.clear();s.surveyed.clear();s.surveyQueue.clear();s.surveyRoot=null;
+        s.tree.clear();s.treeWalkFailures.clear();s.treeSurvey.clear();s.surveyed.clear();s.surveyQueue.clear();s.surveyRoot=null;
         s.stop();
         s.next = now + REST;
         s.blockReason = status == Status.SUCCESS ? "none" : reason;
@@ -942,8 +944,13 @@ public final class IndependentAutonomy {
             if (step == SurvivalWalk.Result.MOVING) return;
             job.route().stop();
             if (step == SurvivalWalk.Result.BLOCKED) {
-                fail(s, job, now);
-                return;
+                // An obsolete route can finish just as the bot enters harvest reach.
+                // The normal live target/authority checks below still precede every cut.
+                if(job.goal()!=Goal.WOOD || !SurvivalWalk.reachable(s.bot,job.target())) {
+                    if(job.goal()==Goal.WOOD) treeWalkFailed(s,job,job.route().blockReason(),now);
+                    else fail(s,job,now);
+                    return;
+                }
             }
             if (job.goal() == Goal.MARKET) {
                 s.stop();
@@ -1335,28 +1342,54 @@ public final class IndependentAutonomy {
             for(Direction direction:Direction.values()) if(!s.surveyed.contains(p.offset(direction))) s.surveyQueue.add(p.offset(direction));
         }
         if(!s.surveyQueue.isEmpty()) return true;
-        // Admission is asynchronous; all actual stance/path legality is checked by PathGateway and its motor.
-        var approach=SurvivalWalk.toInteraction(s.bot,root).orElse(null);
-        if(approach==null) { s.surveyRoot=null;return false; }
-        approach.stop();
+        // The survey admits the tree; continueTree creates and owns each live approach.
+        s.treeWalkFailures.clear();
         s.treeSurvey.keySet().stream().sorted(Comparator.<BlockPos>comparingInt(BlockPos::getY).reversed())
             .forEach(p->s.tree.put(p,s.treeSurvey.get(p)));
         s.surveyRoot=null;return !s.tree.isEmpty();
     }
 
     private static void continueTree(Session s, int now) {
-        var entry = s.tree.entrySet().iterator().next();
-        var p = entry.getKey();
+        var p=treeTarget(s.tree.keySet(),s.treeWalkFailures,at->SurvivalWalk.reachable(s.bot,at),s.bot.getBlockPos());
+        if(p==null) {
+            if(s.harvested==0) { blacklist(s,s.tree.keySet().iterator().next(),now);s.escape.failed(now); }
+            boolean collected=s.harvested>0 && timber(s.bot)>=s.initialTimber+s.harvested;
+            finishSkill(s,collected?Status.SUCCESS:Status.BLOCKED,collected?"natural_tree_collected":"tree_walk_unreachable",now);
+            return;
+        }
+        var original=s.tree.get(p);
         if (!SurvivalWalk.loaded(s.world,p) || !ownedOrUntouched(s.bot,p)
-                || !s.world.getBlockState(p).equals(entry.getValue())) {
+                || !s.world.getBlockState(p).equals(original)) {
             finishSkill(s,Status.BLOCKED,"tree_changed_or_protected",now); return;
         }
         var route = SurvivalWalk.reachable(s.bot,p) ? null
                 : SurvivalWalk.toInteraction(s.bot,p).map(r -> r.restrict(at -> safeWalk(s.bot,at))).orElse(null);
         if (!SurvivalWalk.reachable(s.bot,p) && route == null) {
-            finishSkill(s,Status.BLOCKED,"tree_crown_unreachable",now); return;
+            treeWalkFailed(s,new Job(Goal.WOOD,p,original,null,now+1600),"tree_route_unavailable",now);return;
         }
-        s.job = new Job(Goal.WOOD,p,entry.getValue(),route,now+1600);
+        s.job = new Job(Goal.WOOD,p,original,route,now+1600);
+    }
+
+    static BlockPos treeTarget(Collection<BlockPos> logs,Set<BlockPos> failed,java.util.function.Predicate<BlockPos> reachable,BlockPos feet) {
+        BlockPos best=null;boolean bestReachable=false;
+        for(BlockPos p:logs) {
+            if(failed.contains(p)) continue;
+            boolean close=reachable.test(p);
+            if(best==null || close && !bestReachable || close==bestReachable &&
+                    (p.getY()!=best.getY() ? (close?p.getY()>best.getY():p.getY()<best.getY())
+                        : p.getSquaredDistance(feet)<best.getSquaredDistance(feet))) {
+                best=p;bestReachable=close;
+            }
+        }
+        return best;
+    }
+
+    private static void treeWalkFailed(Session s,Job job,String reason,int now) {
+        s.treeWalkFailures.add(job.target());
+        s.blockReason="tree_approach:"+reason;
+        LOG.debug("BOT_AUTONOMY tree approach {} {} {}",s.bot.getName().getString(),job.target(),reason);
+        s.stop();s.next=now+1;
+        // Try another surveyed log before declaring the entire natural tree unreachable.
     }
 
     private static BlockPos stairPoint(Session s, int index) {
@@ -1496,7 +1529,8 @@ public final class IndependentAutonomy {
     private static void fail(Session s, Job job, int now) {
         blacklist(s,job.target(),now);
         s.escape.failed(now);
-        s.blockReason = "target_failed_or_changed";
+        s.blockReason = job.route()!=null && !job.route().blockReason().equals("none")
+                ? job.route().blockReason() : "target_failed_or_changed";
         s.scout.observePosition(s.bot.getBlockPos(), now);
         if (job.goal() == Goal.SCOUT) s.scout.routeFailed(job.target(), now);
         else defer(s, job.target(), now);

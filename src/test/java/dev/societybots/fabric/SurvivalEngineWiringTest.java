@@ -50,7 +50,7 @@ class SurvivalEngineWiringTest {
     @Test void transientCurrentFootingFailureCannotShortCircuitCaptureOrPendingPlan() throws Exception {
         // Check the real adapter's dispatch order without booting a Minecraft server.
         var tick=calls(code("fabric/SurvivalWalk"),"tick");
-        int capture=-1,receive=-1,ground=-1,footing=-1,edge=-1,motor=-1;
+        int capture=-1,receive=-1,ground=-1,footing=-1,edge=-1,motor=-1,lastMotor=-1;
         for(int i=0;i<tick.size();i++) {
             var call=tick.get(i);
             if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("capture")) capture=i;
@@ -58,14 +58,26 @@ class SurvivalEngineWiringTest {
             if(call.name.equals("isOnGround")) ground=i;
             if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("liveFooting") && footing<0) footing=i;
             if(call.owner.endsWith("/PathGateway$Step") && call.name.equals("to") && edge<0) edge=i;
-            if(call.owner.endsWith("/CarpetMotion") && call.name.equals("move") && motor<0) motor=i;
+            if(call.owner.endsWith("/CarpetMotion") && call.name.equals("move")) { if(motor<0) motor=i;lastMotor=i; }
         }
         assertTrue(capture>=0 && receive>=0);
         assertTrue(ground>capture && ground>receive,
             "current support must not reject snapshot capture, a pending future, or its completed plan");
-        assertTrue(footing>ground && edge>footing && motor>edge,
-            "current footing must still be revalidated before executing any plan step");
+        assertTrue(footing>ground && motor>footing && edge>footing && lastMotor>edge,
+            "current footing precedes both same-cell centering and normal plan-step movement");
         requires("fabric/SurvivalWalk","capture","PathGateway","submit");
+    }
+    @Test void staleTreeWalkUsesAlternativesAndLiveHarvestChecksInsteadOfImmediatelyFailingSkill() throws Exception {
+        requires("fabric/IndependentAutonomy","advance","IndependentAutonomy","treeWalkFailed");
+        requires("fabric/IndependentAutonomy","continueTree","IndependentAutonomy","treeTarget");
+        var failed=calls(code("fabric/IndependentAutonomy"),"treeWalkFailed");
+        assertTrue(failed.stream().anyMatch(c->c.name.equals("add")));
+        assertTrue(failed.stream().anyMatch(c->c.name.equals("stop")));
+        assertFalse(failed.stream().anyMatch(c->List.of("finishSkill","blacklist","failed").contains(c.name)),
+            "a single blocked approach must preserve the skill and the other surveyed logs");
+        var advance=calls(code("fabric/IndependentAutonomy"),"advance");
+        for(String gate:List.of("safeWalk","reachable","canPlayerModifyAt","ownedOrUntouched","harvestMatches","tryBreakBlock"))
+            assertTrue(advance.stream().anyMatch(c->c.name.equals(gate)),gate);
     }
     @Test void distantTreeAndResourceJobsTickTheirRouteBeforeHarvestReachCheck() throws Exception {
         for(String method:List.of("chooseResource","continueTree")) {

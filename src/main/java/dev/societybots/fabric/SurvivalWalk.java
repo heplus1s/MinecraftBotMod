@@ -36,6 +36,10 @@ final class SurvivalWalk {
     private BlockPos breaking;
     private float dig;
     private boolean stopped;
+    private boolean centering;
+    private final Set<CellPos> rejectedGoals=new HashSet<>();
+    private final Recovery recovery=new Recovery();
+    private String blockReason="none";
     private ScaffoldUp scaffoldUp;
     private CellPos scaffoldFrom;
     private static final int R=7,LOW=-3,HIGH=5,SIDE=2*R+1,VOLUME=SIDE*SIDE*(HIGH-LOW+1);
@@ -58,6 +62,7 @@ final class SurvivalWalk {
     SurvivalWalk restrict(Predicate<BlockPos> allowed) { gate=allowed;return this; }
     boolean prepareScout() { return loaded(world,target) && gate.test(target); }
     BlockPos destination() { return target; }
+    String blockReason() { return blockReason; }
     void stop() { motion.stop();stopped=true;if(future!=null) future.cancel(false);future=null;plan=null;snapshot=null;capture.clear();captureIndex=0; }
     void pause() { motion.stop();if(pausedAt<0) pausedAt=bot.getServer().getTicks(); }
     void resume() { if(pausedAt>=0) { deadline+=bot.getServer().getTicks()-pausedAt;pausedAt=-1; } progress.resume(bot.getServer().getTicks(),bot.getX(),bot.getY(),bot.getZ());stopped=false; }
@@ -67,14 +72,16 @@ final class SurvivalWalk {
     Result tick() {
         if(!world.getServer().isOnThread()) throw new IllegalStateException("motor off thread");
         long now=bot.getServer().getTicks();
-        if(stopped || !SocietyBotsMod.isRegisteredOrdinary(bot) || !bot.isAlive() || bot.getServerWorld()!=world || bot.hasVehicle() || now>=deadline) return Result.BLOCKED;
+        if(stopped) return blocked(blockReason.equals("none")?"walk_stopped":blockReason);
+        if(!SocietyBotsMod.isRegisteredOrdinary(bot) || !bot.isAlive() || bot.getServerWorld()!=world || bot.hasVehicle() || now>=deadline) return blocked("walk_unavailable_or_timeout");
         if(arrived()) { motion.stop();return Result.REACHED; }
-        if(progress.stalled(now,bot.getX(),bot.getY(),bot.getZ(),breaking!=null,dig)) return Result.BLOCKED;
+        if(progress.stalled(now,bot.getX(),bot.getY(),bot.getZ(),breaking!=null,dig)) return blocked("walk_stalled");
+        if(now<recovery.retryAt) return Result.MOVING;
         var runtime=SurvivalRuntime.of(bot.getServer());
-        if(plan==null) {
+        if(plan==null && !centering) {
             if(future!=null) {
                 if(!future.isDone()) return Result.MOVING;
-                if(future.isCancelled() || future.isCompletedExceptionally()) return Result.BLOCKED;
+                if(future.isCancelled() || future.isCompletedExceptionally()) return retry("path_interrupted",now,false);
                 plan=future.getNow(null);future=null;step=0;
                 if(plan!=null && plan.status()==PathGateway.Status.BUDGET_EXHAUSTED && plan.steps().isEmpty()) {
                     // Queue/token backpressure is not evidence that a resource is unreachable.
@@ -82,33 +89,47 @@ final class SurvivalWalk {
                     plan=null;progress.resume(now,bot.getX(),bot.getY(),bot.getZ());return Result.MOVING;
                 }
                 snapshot=null;
-                if(plan==null || plan.steps().isEmpty()) return Result.BLOCKED;
+                if(plan==null) return retry("path_missing",now,false);
+                if(plan.steps().isEmpty()) {
+                    if(needsCentering(plan,origin,goal)) centering=true;
+                    else return retry("path_no_route",now,true);
+                }
             } else {
                 capture(runtime);
                 return Result.MOVING;
             }
         }
-        if(step>=plan.steps().size()) { plan=null;capture.clear();captureIndex=0;return Result.MOVING; }
+        if(!centering && step>=plan.steps().size()) { plan=null;capture.clear();captureIndex=0;return Result.MOVING; }
         // Transient current support must not prevent snapshot capture or async submission.
         // Revalidate it once a plan step is ready to execute, before any motor or clearing action.
-        if(bot.isOnGround() && !liveFooting(bot.getX(),bot.getY(),bot.getZ())) return Result.BLOCKED;
+        if(bot.isOnGround() && !liveFooting(bot.getX(),bot.getY(),bot.getZ())) return retry("current_footing",now,false);
+        if(centering) {
+            var stance=block(goal);
+            if(!bodyClear(stance) || !bodyClear(stance.up()) || !liveFooting(goal.x()+0.5,goal.y(),goal.z()+0.5))
+                return retry("stance_changed",now,true);
+            if(bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(stance))<0.01)
+                return retry("stance_no_interaction",now,true);
+            if(!liveFooting((bot.getX()+goal.x()+0.5)/2,bot.getY(),(bot.getZ()+goal.z()+0.5)/2))
+                return retry("stance_crossing",now,true);
+            return motion.move(bot.getPos(),Vec3d.ofBottomCenter(stance))?Result.MOVING:blocked("motor_unavailable");
+        }
         var edge=plan.steps().get(step);var to=block(edge.to());
-        if(!allowed(to) || !allowed(to.up())) return Result.BLOCKED;
+        if(!allowed(to) || !allowed(to.up())) return blocked("walk_permission_changed");
         if(bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(to))<0.10 && liveFooting(bot.getX(),bot.getY(),bot.getZ())) {
-            motion.stop();step++;breaking=null;dig=0;return Result.MOVING;
+            motion.stop();step++;breaking=null;dig=0;recovery.progressed();return Result.MOVING;
         }
         // Every edge is checked again against the live world; stale snapshots cannot grant authority.
         for(CellPos p:edge.clear()) if(!world.getBlockState(block(p)).getCollisionShape(world,block(p)).isEmpty()) {
-            motion.stop();return clear(block(p),runtime,now)?Result.MOVING:Result.BLOCKED;
+            motion.stop();return clear(block(p),runtime,now)?Result.MOVING:retry("clearance_changed",now,false);
         }
-        if(!bodyClear(to) || !bodyClear(to.up())) return Result.BLOCKED;
-        if(edge.primitive()==MovePrimitive.ASCEND && !bodyClear(block(edge.from()).up(2))) return Result.BLOCKED;
-        if(edge.primitive()==MovePrimitive.DESCEND && !bodyClear(to.up(2))) return Result.BLOCKED;
+        if(!bodyClear(to) || !bodyClear(to.up())) return retry("body_changed",now,false);
+        if(edge.primitive()==MovePrimitive.ASCEND && !bodyClear(block(edge.from()).up(2))) return retry("headroom_changed",now,false);
+        if(edge.primitive()==MovePrimitive.DESCEND && !bodyClear(to.up(2))) return retry("headroom_changed",now,false);
         if(edge.primitive()==MovePrimitive.PILLAR) {
             if(world.getBlockState(block(edge.from())).isOf(Blocks.DIRT) && scaffoldDebt.contains(block(edge.from()))) {
-                motion.jump(false);return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:Result.BLOCKED;
+                motion.jump(false);return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:blocked("motor_unavailable");
             }
-            if(!world.getBlockState(block(edge.from())).isAir()) return Result.BLOCKED;
+            if(!world.getBlockState(block(edge.from())).isAir()) return retry("pillar_changed",now,false);
             if(!edge.from().equals(scaffoldFrom)) { scaffoldFrom=edge.from();scaffoldUp=new ScaffoldUp(to.getY()); }
             boolean[] legal={true};
             scaffoldUp.tickTree(new ScaffoldUp.Context() {
@@ -117,11 +138,30 @@ final class SurvivalWalk {
                 public boolean tearLast() { return false; }
                 public boolean hasDebt() { return !scaffoldDebt.isEmpty(); }
             });
-            return legal[0]?Result.MOVING:Result.BLOCKED;
+            return legal[0]?Result.MOVING:blocked("pillar_denied");
         }
-        if(!liveFooting(to.getX()+0.5,to.getY(),to.getZ()+0.5)) return Result.BLOCKED;
-        if(!sweptSupport(edge)) return Result.BLOCKED;
-        return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:Result.BLOCKED;
+        if(!liveFooting(to.getX()+0.5,to.getY(),to.getZ()+0.5)) return retry("landing_changed",now,false);
+        if(!sweptSupport(edge)) return retry("crossing_changed",now,false);
+        return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:blocked("motor_unavailable");
+    }
+    private Result blocked(String reason) { motion.stop();blockReason=reason;return Result.BLOCKED; }
+    private Result retry(String reason,long now,boolean rejectGoal) {
+        motion.stop();
+        if(!recovery.retry(now)) return blocked(reason+"_retries_exhausted");
+        if(rejectGoal && goal!=null) rejectedGoals.add(goal);
+        if(future!=null) future.cancel(false);
+        future=null;plan=null;snapshot=null;centering=false;capture.clear();captureIndex=step=0;breaking=null;dig=0;
+        // Do not renew the progress/deadline clocks: repeated stale plans must terminate.
+        return Result.MOVING;
+    }
+    static final class Recovery {
+        private int attempts;
+        long retryAt;
+        boolean retry(long now) { if(attempts>=3) return false;attempts++;retryAt=now+5;return true; }
+        void progressed() { attempts=0; }
+    }
+    static boolean needsCentering(PathGateway.Plan plan,CellPos origin,CellPos goal) {
+        return plan.status()==PathGateway.Status.FOUND && plan.steps().isEmpty() && origin.equals(goal);
     }
     private boolean sweptSupport(PathGateway.Step edge) {
         // Horizontal traverse is filtered at both endpoints and the crossing, using the entity's real AABB.
@@ -132,7 +172,7 @@ final class SurvivalWalk {
     private void capture(SurvivalRuntime runtime) {
         if(captureIndex==0) {
             origin=cell(bot.getBlockPos());goal=segmentGoal();capture.clear();
-            if(goal==null) { stopped=true;return; }
+            if(goal==null) { blockReason="no_interaction_stance";stopped=true;return; }
         }
         // Snapshot copying shares the global scan pool with target recognition and flood blacklisting.
         int copied=0;
@@ -152,9 +192,9 @@ final class SurvivalWalk {
         if(interaction && origin.distanceSquared(end)<64) {
             // A cheap visible stance check; all graph searching is left to the async gateway.
             List<CellPos> candidates=new ArrayList<>();
-            for(Direction d:Direction.Type.HORIZONTAL) for(int dy=-1;dy<=1;dy++) {
-                BlockPos p=target.offset(d).up(dy);
-                if(!allowed(p) || !bodyClear(p) || !bodyClear(p.up())) continue;
+            for(CellPos stance:interactionStances(origin,end,bot.getStandingEyeHeight())) {
+                BlockPos p=block(stance);
+                if(rejectedGoals.contains(stance) || !allowed(p) || !bodyClear(p) || !bodyClear(p.up())) continue;
                 Vec3d eye=Vec3d.ofBottomCenter(p).add(0,bot.getStandingEyeHeight(),0);
                 var hit=world.raycast(new RaycastContext(eye,Vec3d.ofCenter(target),RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,bot));
                 if(hit.getType()!=HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) continue;
@@ -171,7 +211,7 @@ final class SurvivalWalk {
         List<CellPos> candidates=new ArrayList<>();
         for(int dy:new int[]{0,1,-1,2,-2,3}) {
             CellPos p=new CellPos(x,origin.y()+dy,z);var b=block(p);
-            if(allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance())) candidates.add(p);
+            if(!rejectedGoals.contains(p) && allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance())) candidates.add(p);
         }
         CellPos best=planningGoal(candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
         if(best!=null) return best;
@@ -183,6 +223,18 @@ final class SurvivalWalk {
         for(CellPos p:candidates) if(supported.test(p)) return p;
         // Geometry/authority already passed. Let A* validate snapshot support before the motor rechecks it live.
         return candidates.isEmpty()?null:candidates.get(0);
+    }
+    static List<CellPos> interactionStances(CellPos origin,CellPos target,double eyeHeight) {
+        Set<CellPos> candidates=new LinkedHashSet<>();
+        // Ground near the bot can reach a crown. A stance need not be at the target's height.
+        for(int y:new int[]{origin.y(),origin.y()-1,origin.y()+1,target.y()-1,target.y(),target.y()+1})
+            for(int[] d:new int[][]{{1,0},{-1,0},{0,1},{0,-1}}) for(int distance=1;distance<=3;distance++) {
+                CellPos p=new CellPos(target.x()+d[0]*distance,y,target.z()+d[1]*distance);
+                double dy=y+eyeHeight-target.y()-0.5;
+                if(Math.abs(p.x()-origin.x())<=R-1 && Math.abs(p.z()-origin.z())<=R-1
+                        && y>=origin.y()+LOW+1 && y<=origin.y()+HIGH-1 && distance*distance+dy*dy<=16) candidates.add(p);
+            }
+        return List.copyOf(candidates);
     }
     private BlockSnapshot.Cell sample(BlockPos p) {
         if(!allowed(p)) return BlockSnapshot.Cell.DENIED;
