@@ -82,6 +82,8 @@ public final class VillageSettlements extends PersistentState {
    private final Map<UUID, BlockPos> warCores = new HashMap<>();
    private final Map<BlockPos, VillageSettlements.WarDamage> warDamage = new LinkedHashMap<>();
    private final Map<UUID, UUID> repairJobs = new HashMap<>();
+   private final Map<UUID,UUID> fortificationJobs=new HashMap<>();
+   private final Set<UUID> fortified=new HashSet<>();
    private final Map<UUID, Set<BlockPos>> repairTargets = new HashMap<>();
    private static final int WAR_DAMAGE_CAP = 8192;
    private static final int REPAIR_BATCH = 128;
@@ -142,6 +144,14 @@ public final class VillageSettlements extends PersistentState {
       return var0.getPersistentStateManager().getOrCreate(VillageSettlements::read, VillageSettlements::new, "societybots_villages");
    }
 
+   static List<dev.societybots.core.FortificationPlan.Rect> buildingBounds(ServerWorld world, UUID lord) {
+      var state=get(world);var points=new ArrayList<BlockPos>();
+      state.construction.forEach((pos,witness)->{if(lord.equals(witness.owner()))points.add(pos);});
+      state.homes.forEach((id,home)->{if(lord.equals(id)||lord.equals(state.settledResidents.get(id))) home.queue().forEach(c->points.add(c.pos()));});
+      if(points.isEmpty())return List.of();
+      return List.of(new dev.societybots.core.FortificationPlan.Rect(points.stream().mapToInt(BlockPos::getX).min().orElseThrow(),points.stream().mapToInt(BlockPos::getZ).min().orElseThrow(),points.stream().mapToInt(BlockPos::getX).max().orElseThrow(),points.stream().mapToInt(BlockPos::getZ).max().orElseThrow()));
+   }
+
    private static boolean available(ServerWorld var0, BlockPos var1) {
       return WorkWalk.loaded(var0, var1);
    }
@@ -176,6 +186,7 @@ public final class VillageSettlements extends PersistentState {
                      restock(var0, var4, var31, var2x -> mayBuild(var0, var5, var2x), BlueprintProjects.villageRequirements(var0, var7.job));
                   }
                } else if (var7 == null || !repairStep(var0, var6, var7, var4)) {
+                  if(var7!=null&&fortificationStep(var0,var6,var7,var4))return;
                   if (var7 == null || var7.phase < 7) {
                      BigInteger var9 = readBalance(var0, var5);
                      if (var9 != null) {
@@ -242,7 +253,8 @@ public final class VillageSettlements extends PersistentState {
                                     .orElse(BotOccupation.Profession.NONE);
                                  String var41 = biomeStyle(var0, var7.center);
 
-                                 for (BlueprintCatalog.Template var43 : pick(var37, PHASES[var7.phase], var7.phase, var9, settings.labor, var10, var39, var41)) {
+                                 for (BlueprintCatalog.Template var43 : pick(var37, PHASES[var7.phase], var7.phase, var9, settings.labor, var10, var39, var41,
+                                       !dev.societybots.core.FortificationPlan.fullCity(new BigDecimal(var9),LiveNobility.rank(var1,var5)==dev.societybots.core.NobilityLedger.Rank.KING))) {
                                     for (BlockPos var44 : lots(var7.center, var7.phase, var43)) {
                                        try {
                                           if (mustFit(var0, var5, var44, var43)) {
@@ -303,6 +315,28 @@ public final class VillageSettlements extends PersistentState {
             }
          }
       }
+   }
+
+   private static boolean fortificationStep(ServerWorld world,VillageSettlements state,Town town,ServerPlayerEntity lord) {
+      UUID id=lord.getUuid(),job=state.fortificationJobs.get(id);
+      BlockPos warehouse=town.center.west().north(2),staging=town.center.east().north(2);
+      if(job!=null){
+         if(!BlueprintProjects.exists(world,job)){state.fortificationJobs.remove(id);state.markDirty();return false;}
+         if(BlueprintProjects.finished(world,job)){state.fortificationJobs.remove(id);state.fortified.add(id);state.markDirty();return false;}
+         restock(world,lord,warehouse,p->mayBuild(world,id,p),BlueprintProjects.villageRequirements(world,job));return true;
+      }
+      if(state.fortified.contains(id)||town.phase<3)return false;
+      var cash=titleSavings(world.getServer(),id);var reserve=titleReserve(world.getServer(),id);
+      if(cash==null||reserve==null)return false;
+      boolean city=dev.societybots.core.FortificationPlan.fullCity(cash,LiveNobility.rank(world.getServer(),id)==dev.societybots.core.NobilityLedger.Rank.KING);
+      if(city&&town.phase<7)return false;
+      try {
+         var draft=FortificationProjects.plan(world,id,List.of(),List.of(),cash,false,new dev.societybots.core.FortificationPlan.Preference(null,cash.subtract(reserve).max(BigDecimal.ZERO)),p->mayBuild(world,id,p));
+         if(cash.subtract(reserve).compareTo(BigDecimal.valueOf(draft.cost()+settings.labor))<0)return false;
+         restock(world,lord,warehouse,p->mayBuild(world,id,p),BlueprintCatalog.materials(draft.cells()));
+         job=BlueprintProjects.startVillage(world,lord,warehouse,staging,draft.cells());
+         if(job==null)return false;state.fortificationJobs.put(id,job);state.markDirty();return true;
+      } catch(IOException|IllegalArgumentException unavailable){return false;}
    }
 
    private static Long openingBudget() {
@@ -377,14 +411,16 @@ public final class VillageSettlements extends PersistentState {
       int var4,
       long var5,
       BotOccupation.Profession var7,
-      String var8
+      String var8,
+      boolean fortressFirst
    ) {
       return var0.values()
          .stream()
-         .filter(var1x -> var1x.bucket() == var1 && var1x.size().getX() <= 22 && var1x.size().getZ() <= 22)
+         .filter(var1x -> !var1x.id().matches("ft[0-4]_.*") && var1x.bucket() == var1 && var1x.size().getX() <= 22 && var1x.size().getZ() <= 22)
          .filter(var4x -> canSpend(var3, var4x.blockCount(), var4, var5))
          .sorted(
-            Comparator.<BlueprintCatalog.Template>comparingInt(var2x -> priority(var2x, var2, var7))
+            Comparator.<BlueprintCatalog.Template>comparingInt(t -> var2==2&&fortressFirst&&!t.id().matches(".*(castle|fortress|keep|堡).*" )?1:0)
+               .thenComparingInt(var2x -> priority(var2x, var2, var7))
                .thenComparingInt(var1x -> var1x.style().equals(var8) ? 0 : (var1x.style().equals("generic") ? 1 : 2))
                .thenComparing(BlueprintCatalog.Template::id)
          )
@@ -2309,6 +2345,8 @@ public final class VillageSettlements extends PersistentState {
             changed = true;
          }
       }
+      UUID fortJob=state.fortificationJobs.get(formerOwner);if(removedProjects.contains(fortJob))state.fortificationJobs.remove(formerOwner);
+      state.fortified.remove(formerOwner);
       UUID repairJob = state.repairJobs.get(formerOwner);
       if (removedProjects.contains(repairJob) || state.repairTargets.getOrDefault(formerOwner, Set.of()).stream()
             .anyMatch(pos -> TerritorialWorkInvalidation.contains(parcel, pos))) {
@@ -2339,6 +2377,7 @@ public final class VillageSettlements extends PersistentState {
       }
 
       var2.addAll(this.repairJobs.values());
+      var2.addAll(this.fortificationJobs.values());
       BlueprintProjects.retireFinishedVillages(var1, var2);
    }
 
@@ -2368,6 +2407,7 @@ public final class VillageSettlements extends PersistentState {
       }
 
       nbt.put("towns", var2);
+      NbtList forts=new NbtList();this.towns.keySet().forEach(id->{if(fortified.contains(id)||fortificationJobs.containsKey(id)){var row=new NbtCompound();row.putUuid("lord",id);row.putBoolean("built",fortified.contains(id));if(fortificationJobs.containsKey(id))row.putUuid("job",fortificationJobs.get(id));forts.add(row);}});nbt.put("fortifications",forts);
       NbtList var9 = new NbtList();
       this.settledResidents.forEach((var1, var2x) -> {
          NbtCompound var3x = new NbtCompound();
@@ -2474,7 +2514,7 @@ public final class VillageSettlements extends PersistentState {
             NbtList var7 = var26.getList("cells", 10);
             int var8 = var26.getInt("next");
             int var9 = var26.getInt("tier");
-            if (!var7.isEmpty() && var7.size() <= 12000 && var8 >= 0 && var8 <= var7.size() && var9 >= 0 && var9 <= 3) {
+            if (!var7.isEmpty() && var8 >= 0 && var8 <= var7.size() && var9 >= 0 && var9 <= 3) {
                ArrayList var10 = new ArrayList(var7.size());
 
                for (int var11 = 0; var11 < var7.size(); var11++) {
@@ -2556,6 +2596,7 @@ public final class VillageSettlements extends PersistentState {
          }
       }
 
+      var forts=var0.getList("fortifications",10);for(int i=0;i<forts.size();i++)try{var row=forts.getCompound(i);var lord=row.getUuid("lord");if(var1.towns.containsKey(lord)){if(row.getBoolean("built"))var1.fortified.add(lord);if(row.containsUuid("job"))var1.fortificationJobs.put(lord,row.getUuid("job"));}}catch(RuntimeException invalid){LOG.warn("Invalid saved fortification",invalid);}
       return var1;
    }
 

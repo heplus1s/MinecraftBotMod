@@ -119,7 +119,7 @@ final class BlueprintCatalog {
          return snapshot;
       } else {
          LinkedHashMap<String, BlueprintCatalog.Template> var2 = new LinkedHashMap<>();
-         Path var3 = FabricLoader.getInstance().getConfigDir().resolve("societybots/blueprints");
+         Path var3 = externalDirectory();
 
          try {
             Files.createDirectories(var3);
@@ -186,6 +186,20 @@ final class BlueprintCatalog {
          snapshot = Collections.unmodifiableMap(var2);
          lastIndexed = System.nanoTime();
          return snapshot;
+      }
+   }
+
+   static Path externalDirectory() {
+      return FabricLoader.getInstance().getConfigDir().resolve("societybots/blueprints");
+   }
+
+   static Template external(dev.societybots.core.FortificationManifest.Piece piece) throws IOException {
+      String stamp=signature(piece.path());
+      Source source=() -> { if(!stamp.equals(signature(piece.path()))) throw new IOException("external blueprint changed");return Files.newInputStream(piece.path(),LinkOption.NOFOLLOW_LINKS); };
+      try(var input=source.open()) {
+         var meta=scan(piece.id(),piece.id(),input,false).metadata();
+         if(meta.size().getX()!=piece.x()||meta.size().getY()!=piece.y()||meta.size().getZ()!=piece.z()) throw new IOException("manifest dimensions differ");
+         return new Template(piece.id(),meta,Bucket.UNCLASSIFIED,piece.style(),source,null);
       }
    }
 

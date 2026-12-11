@@ -149,6 +149,12 @@ public final class LiveDiplomacy {
          && var0.getPlayerManager().getPlayer(var1.getUuid()) == var1;
    }
 
+   static Map<UUID,UUID> fealty(MinecraftServer server) {
+      try { var world=world(server);var result=new HashMap<UUID,UUID>();
+         for(var id:snapshot(server,world).roles().keySet())world.ledger.liege(id).ifPresent(liege->result.put(id,liege));return Map.copyOf(result);
+      } catch(IOException|RuntimeException unavailable) { throw new IllegalStateException("fealty unavailable",unavailable); }
+   }
+
    public static UUID topSovereign(MinecraftServer var0, UUID var1) {
       try {
          LiveDiplomacy.WorldDiplomacy var2 = world(var0);

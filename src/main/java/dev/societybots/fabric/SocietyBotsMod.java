@@ -128,6 +128,8 @@ public final class SocietyBotsMod implements ModInitializer {
       CavalryStable.install();
       LiveWork.install();
       WorkAssignments.install();
+      RegionalWorks.install();
+      LordBusiness.install();
       ProfessionActions.install();
       ProfessionRoutine.install();
       ResidentSurvival.install();
@@ -185,6 +187,7 @@ public final class SocietyBotsMod implements ModInitializer {
                   .then(LiveBuyout.command())
                   .then(WorkSites.command())
                   .then(ConstructionWork.command())
+                  .then(EngineeringCommands.command())
                   .then(LiveDismissal.command())
                   .then(NightDuty.command())
                   .then(

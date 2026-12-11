@@ -94,12 +94,12 @@ final class WorkAssignments {
     }
     static boolean busy(MinecraftServer server,UUID bot) {
         var workers=LIVE.get(server);
-        return ProfessionActions.busy(server,bot) || workers!=null && workers.containsKey(bot);
+        return RegionalWorks.assigned(server,bot) || ProfessionActions.busy(server,bot) || workers!=null && workers.containsKey(bot);
     }
     static boolean controlsMotion(MinecraftServer server,UUID bot) {
         var workers=LIVE.get(server);
         var worker=workers==null?null:workers.get(bot);
-        return ProfessionActions.controlsMotion(server,bot) || worker!=null && !worker.resting && !worker.stopped;
+        return RegionalWorks.assigned(server,bot) || ProfessionActions.controlsMotion(server,bot) || worker!=null && !worker.resting && !worker.stopped;
     }
     record StartResult(boolean started,String message) {}
     static StartResult start(String code,ServerPlayerEntity owner,ChatWorkOrder.Draft draft,WorkSites.Pin area,WorkSites.Pin depot) {

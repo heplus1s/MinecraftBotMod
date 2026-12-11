@@ -52,7 +52,11 @@ import org.slf4j.LoggerFactory;
 
 public final class BlueprintProjects extends PersistentState {
    private static final String KEY = "societybots_blueprint_projects";
-   private static final int MAX_CELLS = 12000;
+   private static final Map<MinecraftServer, dev.societybots.core.EngineeringThrottle> THROTTLES = new WeakHashMap<>();
+   static boolean throttle(ServerWorld world, boolean dig, int blocks) {
+      return THROTTLES.computeIfAbsent(world.getServer(), s -> new dev.societybots.core.EngineeringThrottle(8, 4))
+         .take(world.getServer().getTicks(), dig ? dev.societybots.core.EngineeringThrottle.Action.DIG : dev.societybots.core.EngineeringThrottle.Action.PLACE, blocks);
+   }
    private static final int MAX_PROJECTS = 24;
    private final Map<UUID, BlueprintProjects.Project> projects = new LinkedHashMap<>();
    private static final Map<MinecraftServer, Set<UUID>> PLANNING = new WeakHashMap<>();
@@ -160,6 +164,7 @@ public final class BlueprintProjects extends PersistentState {
       ContractCompanions.install();
       net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(server -> {
          ContractCompanions.tick(server);
+         for(var world:server.getWorlds()) scaffoldTick(world);
          if(server.getTicks()%20!=0) return;
          for(var world:server.getWorlds()) OldHomeSales.tick(world);
          for(var world:server.getWorlds()) for(var project:List.copyOf(get(world).projects.values())) if(project.hosted) hostedTick(world,project);
@@ -167,7 +172,7 @@ public final class BlueprintProjects extends PersistentState {
    }
    static boolean activePermit(MinecraftServer server,String id) {
       // Offline parties pause work, but a frozen project's existing Land permits survive.
-      for(var world:server.getWorlds()) for(var p:get(world).projects.values()) if(p.hosted&&!p.cancelled&&!p.finished()&&world.getTime()<p.expiresAtTick&&!territoryRevoked(world,p)
+      for(var world:server.getWorlds()) for(var p:get(world).projects.values()) if(p.hosted&&!p.cancelled&&(!p.finished()||p.hasScaffolds())&&world.getTime()<p.expiresAtTick&&!territoryRevoked(world,p)
          && p.crew.keySet().stream().anyMatch(worker->permitId(p,worker).equals(id)) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount))) return true;
       return false;
    }
@@ -190,7 +195,7 @@ public final class BlueprintProjects extends PersistentState {
          if(foreman!=null && !eligibleHostedContractor(world,foreman,p.id)) p.cancelled=true;
       }
       String state=ContractCompanions.escrow(p.escrow);
-      if(p.cancelled || p.finished()) {
+      if(p.cancelled || p.finished() && !p.hasScaffolds()) {
          settleHosted(world.getServer(),world,p);
          if(p.cancelled && "SETTLED".equals(p.hostState)) get(world).projects.remove(p.id);
       } else {
@@ -231,7 +236,7 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    static List<BlueprintCatalog.Module> parse(String response, Set<String> templates) {
-      if (response == null || response.isBlank() || response.length() > 4096) {
+      if (response == null || response.isBlank() || response.length() > 4 * 1024 * 1024) {
          throw new IllegalArgumentException("没有有效的模块布局");
       }
       try (JsonReader reader = new JsonReader(new StringReader(response))) {
@@ -241,7 +246,6 @@ public final class BlueprintProjects extends PersistentState {
          reader.beginArray();
          List<BlueprintCatalog.Module> modules = new ArrayList<>();
          while (reader.hasNext()) {
-            if (modules.size() >= 8) throw new IOException();
             reader.beginObject();
             Set<String> fields = new HashSet<>();
             String template = null;
@@ -259,9 +263,9 @@ public final class BlueprintProjects extends PersistentState {
                      if (reader.peek() != JsonToken.STRING) throw new IOException();
                      palette = reader.nextString();
                   }
-                  case "dx" -> dx = integer(reader, 32);
-                  case "dy" -> dy = integer(reader, 16);
-                  case "dz" -> dz = integer(reader, 32);
+                  case "dx" -> dx = integer(reader, 29999984);
+                  case "dy" -> dy = integer(reader, 4095);
+                  case "dz" -> dz = integer(reader, 29999984);
                   case "rotation" -> rotation = integer(reader, 270);
                   default -> throw new IOException();
                }
@@ -286,7 +290,7 @@ public final class BlueprintProjects extends PersistentState {
          throw new IOException();
       } else {
          String var2 = var0.nextString();
-         if (!var2.matches("-?(0|[1-9][0-9]{0,2})")) {
+         if (!var2.matches("-?(0|[1-9][0-9]{0,8})")) {
             throw new IOException();
          } else {
             int var3 = Integer.parseInt(var2);
@@ -303,8 +307,6 @@ public final class BlueprintProjects extends PersistentState {
       Map<String, BlueprintCatalog.Template> var0, List<BlueprintCatalog.Module> var1, BlockPos var2, Predicate<BlockPos> var3
    ) {
       TreeMap<BlockPos, BlueprintCatalog.Cell> var4 = new TreeMap<>();
-      int var5 = 0;
-
       for (BlueprintCatalog.Module var6 : var1) {
          BlueprintCatalog.Template var8 = (BlueprintCatalog.Template)var0.get(var6.id());
          int var9 = var8.size().getX();
@@ -315,12 +317,6 @@ public final class BlueprintProjects extends PersistentState {
             var9 = var11;
             var11 = var12;
          }
-
-         if (var5 + (long)var9 * var10 * var11 > 80000L) {
-            throw new IllegalArgumentException("模块占地超限");
-         }
-
-         var5 += var9 * var10 * var11;
 
          for (int var19 = 0; var19 < var9; var19++) {
             for (int var13 = 0; var13 < var10; var13++) {
@@ -339,9 +335,6 @@ public final class BlueprintProjects extends PersistentState {
                throw new IllegalArgumentException("模块重叠且材料冲突");
             }
 
-            if (var4.size() > 12000) {
-               throw new IllegalArgumentException("施工格数超限");
-            }
          }
       }
 
@@ -453,6 +446,41 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
+   static List<dev.societybots.core.FortificationPlan.Rect> buildingBounds(ServerWorld world, UUID lord) {
+      var out=new ArrayList<dev.societybots.core.FortificationPlan.Rect>();
+      for(var p:get(world).projects.values()) if(p.employer.equals(lord)&&!p.cancelled&&!p.cells.isEmpty()) out.add(new dev.societybots.core.FortificationPlan.Rect(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow()));
+      return out;
+   }
+   static UUID engineering(ServerPlayerEntity owner,ServerPlayerEntity foreman,BlockPos warehouse,BlockPos staging,List<BlueprintCatalog.Cell> cells) {
+      var contract=ConstructionWork.foremanContract(owner,foreman);
+      if(contract==null||explicitBusy(owner.getServer(),foreman.getUuid())) throw new IllegalArgumentException("idle contracted foreman required");
+      return add(owner.getServerWorld(),owner,foreman,contract,warehouse,staging,cells).id;
+   }
+
+   static void revise(ServerPlayerEntity owner, String id, List<BlueprintCatalog.Module> modules) {
+      var state=get(owner.getServerWorld());
+      var p=state.projects.values().stream().filter(x -> x.employer.equals(owner.getUuid()) && x.id.toString().startsWith(id)).findFirst().orElseThrow(() -> new IllegalArgumentException("unknown project"));
+      if(p.hosted || p.autonomous || p.cancelled) throw new IllegalArgumentException("only explicit non-escrow projects can be revised");
+      var cells=new ArrayList<>(compile(BlueprintCatalog.load(),modules,BlockPos.ORIGIN,pos -> LandAuthority.mayDoExplicitWork(owner.getServerWorld(),owner.getUuid(),pos)));
+      // Completed work remains part of the plan and its accounting.
+      var byPos=new HashMap<BlockPos,BlueprintCatalog.Cell>(); cells.forEach(c -> byPos.put(c.pos(),c));
+      for(int i=p.done.nextSetBit(0);i>=0;i=p.done.nextSetBit(i+1)) {
+         var c=p.cells.get(i);var replacement=byPos.putIfAbsent(c.pos(),c);
+         if(replacement!=null && !replacement.state().equals(c.state())) throw new IllegalArgumentException("revision conflicts with completed work");
+      }
+      cells=new ArrayList<>(byPos.values());cells.sort(BY_LAYER);
+      for(var c:cells) if(c.pos().equals(p.staging)||c.pos().equals(p.warehouse)
+         || !LandAuthority.mayDoExplicitWork(owner.getServerWorld(),owner.getUuid(),c.pos())
+         || !owner.getServerWorld().getBlockState(c.pos()).isAir() && !stateMatches(c.state(),owner.getServerWorld().getBlockState(c.pos()))) throw new IllegalArgumentException("revision site occupied or denied");
+      for(var other:state.projects.values()) if(other!=p&&!other.finished()&&cells.stream().anyMatch(c->other.positions.containsKey(c.pos()))) throw new IllegalArgumentException("project overlap");
+      var next=new Project(p.id,p.employer,p.foreman,p.contract,p.name,p.warehouse,p.staging,cells);
+      if(p.scaffolds.values().stream().flatMap(java.util.Collection::stream).anyMatch(next.positions::containsKey))throw new IllegalArgumentException("revision overlaps scaffold debt");
+      next.scaffolds.putAll(p.scaffolds);
+      next.crew.putAll(p.crew);next.crewOwner=p.crewOwner;next.territoryEpoch=TerritoryTransferCleanup.bindingEpoch(owner.getServerWorld());next.revision=p.revision+1;
+      for(int i=0;i<cells.size();i++) if(stateMatches(cells.get(i).state(),owner.getServerWorld().getBlockState(cells.get(i).pos()))) next.complete(i);
+      state.projects.put(p.id,next);state.markDirty();
+   }
+
    static boolean explicitBusy(MinecraftServer var0, UUID var1) {
       return explicitBusy(var0,var1,null);
    }
@@ -476,7 +504,11 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    static boolean explicitProjectBusy(Project p,UUID contractor,UUID ownProject) {
-      return !p.id.equals(ownProject) && !p.cancelled && !p.finished() && !p.autonomous && p.foreman.equals(contractor);
+      return !p.id.equals(ownProject) && !p.cancelled && (!p.finished()||p.hasScaffolds()) && !p.autonomous && p.foreman.equals(contractor);
+   }
+
+   static int committedMaterial(ServerWorld world,UUID owner,Item item){
+      int total=0;for(var p:get(world).projects.values())if(!p.finished()&&!p.cancelled&&p.employer.equals(owner))total=(int)Math.min(Integer.MAX_VALUE,(long)total+remaining(p).getOrDefault(item,0));return total;
    }
 
    static Map<Item, Integer> villageRequirements(ServerWorld var0, UUID var1) {
@@ -493,7 +525,7 @@ public final class BlueprintProjects extends PersistentState {
 
    static boolean finished(ServerWorld var0, UUID var1) {
       BlueprintProjects.Project var2 = get(var0).projects.get(var1);
-      return var2 != null && var2.finished() && !territoryRevoked(var0, var2);
+      return var2 != null && var2.finished() && !var2.hasScaffolds() && !territoryRevoked(var0, var2);
    }
 
    static UUID startVillage(ServerWorld var0, ServerPlayerEntity var1, BlockPos var2, BlockPos var3, List<BlueprintCatalog.Cell> var4) {
@@ -568,7 +600,7 @@ public final class BlueprintProjects extends PersistentState {
          .projects
          .values()
          .stream()
-         .anyMatch(var1x -> !var1x.finished() && exists(var0, var1x.id) && (var1x.positions.containsKey(var1) || var1x.warehouse.equals(var1) || var1x.staging.equals(var1)));
+         .anyMatch(var1x -> (!var1x.finished()||var1x.hasScaffolds()) && exists(var0, var1x.id) && (var1x.positions.containsKey(var1) || var1x.scaffolds.values().stream().anyMatch(debt->debt.contains(var1)) || var1x.warehouse.equals(var1) || var1x.staging.equals(var1)));
    }
 
    static void retireFinishedVillages(ServerWorld var0, Set<UUID> var1) {
@@ -576,7 +608,7 @@ public final class BlueprintProjects extends PersistentState {
       MinecraftServer var3 = var0.getServer();
       if (var2.projects
          .values()
-         .removeIf(var3x -> var3x.autonomous && var3x.finished() && !var1.contains(var3x.id) && var3x.crew.keySet().stream().allMatch(var3xx -> {
+         .removeIf(var3x -> var3x.autonomous && var3x.finished() && !var3x.hasScaffolds() && !var1.contains(var3x.id) && var3x.crew.keySet().stream().allMatch(var3xx -> {
             Entity var5;
             if ((var5 = var0.getEntity(var3xx)) instanceof LightUnitEntity) {
                LightUnitEntity var4 = (LightUnitEntity)var5;
@@ -650,14 +682,8 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
-   private static Map<Item, Integer> remaining(BlueprintProjects.Project var0) {
-      ArrayList var1 = new ArrayList();
-
-      for (int var2 = var0.done.nextClearBit(0); var2 < var0.cells.size(); var2 = var0.done.nextClearBit(var2 + 1)) {
-         var1.add(var0.cells.get(var2));
-      }
-
-      return new HashMap<>(BlueprintCatalog.materials(var1));
+   private static Map<Item, Integer> remaining(BlueprintProjects.Project project) {
+      return new HashMap<>(project.materialNeed);
    }
 
    private static Map<Item, Integer> stock(ServerWorld var0, BlockPos var1, Predicate<BlockPos> var2) {
@@ -848,17 +874,7 @@ public final class BlueprintProjects extends PersistentState {
                   int var10 = var6.done.nextClearBit(0);
                   int var11 = var6.cells.get(var10).pos().getY();
 
-                  for (int var12 = var10; var12 < var6.cells.size() && var6.cells.get(var12).pos().getY() == var11; var12++) {
-                     BlueprintCatalog.Cell var13 = var6.cells.get(var12);
-                     if (!WorkWalk.loaded(var0, var13.pos())) {
-                        return status(var0, var6, BlueprintProjects.Condition.SLEEP);
-                     }
-
-                     if (!var9.test(var13.pos())) {
-                        return status(var0, var6, BlueprintProjects.Condition.DENIED);
-                     }
-                  }
-
+                  if (!WorkWalk.loaded(var0, var6.cells.get(var10).pos())) return status(var0,var6,Condition.SLEEP);
                   if (var8) {
                      if (!var4.isEmpty()) {
                         return new BlueprintProjects.Order(
@@ -878,17 +894,10 @@ public final class BlueprintProjects extends PersistentState {
                            reportMaterialsIfChanged(var0, var6, BlueprintProjects.Condition.NO_STOCK, var21);
                            return new BlueprintProjects.Order(BlueprintProjects.Condition.NO_STOCK, null);
                         } else {
-                           for (int var16 = var10; var16 < var6.cells.size(); var16++) {
-                              if (!var6.done.get(var16)) {
-                                 BlueprintCatalog.Cell var17 = var6.cells.get(var16);
-                                 Item var18 = BlueprintCatalog.item(var17.state());
-                                 int var19 = Math.min(16, var21.getOrDefault(var18, 0) - var22.getOrDefault(var18, 0) - var15.getOrDefault(var18, 0));
-                                 if (var19 > 0 && var14.getOrDefault(var18, 0) > 0) {
-                                    return new BlueprintProjects.Order(
-                                       BlueprintProjects.Condition.WORK, new BlueprintProjects.Task(var6.id, var6.warehouse, var18, var19, false)
-                                    );
-                                 }
-                              }
+                           for (var itemNeed : var21.entrySet().stream().sorted(Comparator.comparing(e -> Registries.ITEM.getId(e.getKey()).toString())).toList()) {
+                              Item item=itemNeed.getKey();
+                              int count=Math.min(16,itemNeed.getValue()-var22.getOrDefault(item,0)-var15.getOrDefault(item,0));
+                              if(count>0&&var14.getOrDefault(item,0)>0)return new Order(Condition.WORK,new Task(var6.id,var6.warehouse,item,count,false));
                            }
 
                            return new BlueprintProjects.Order(BlueprintProjects.Condition.WORK, null);
@@ -908,13 +917,19 @@ public final class BlueprintProjects extends PersistentState {
    private static BlueprintProjects.Order buildOrder(
       ServerWorld var0, BlueprintProjects.Project var1, LightUnitEntity var2, Predicate<BlockPos> var3, ItemStack var4, int var5, int var6
    ) {
+      if(var6>var2.getBlockY()+2 && scaffoldCount(var2)<Math.min(16,var6-var2.getBlockY())) {
+         if(!var4.isEmpty())return new Order(Condition.WORK,new Task(var1.id,var1.staging,var4.getItem(),var4.getCount(),true));
+         return new Order(Condition.WORK,new Task(var1.id,var1.staging,net.minecraft.item.Items.DIRT,16,false,true));
+      }
       Map<Item, Integer> var7 = var4.isEmpty() ? stock(var0, var1.staging, var3) : Map.of();
       boolean var8 = false;
       boolean var9 = false;
 
-      for (int var10 = var5; var10 < var1.cells.size() && var1.cells.get(var10).pos().getY() == var6; var10++) {
+      for (int var10 : var1.queue.candidates()) {
          if (!var1.done.get(var10)) {
             BlueprintCatalog.Cell var11 = var1.cells.get(var10);
+            if(!WorkWalk.loaded(var0,var11.pos()))continue;
+            if(!var3.test(var11.pos()))return status(var0,var1,Condition.DENIED);
             BlockState var12 = var11.state();
             if (!BlueprintCatalog.follower(var12)) {
                BlueprintProjects.Lease var13 = var1.leases.get(var10);
@@ -981,6 +996,63 @@ public final class BlueprintProjects extends PersistentState {
       }
    }
 
+   private static final class ScaffoldAction {
+      final int height; final boolean teardown; BlockPos root;
+      final dev.societybots.survival.TaskNode<dev.societybots.survival.ScaffoldUp.Context> node;
+      ScaffoldAction(int height,boolean teardown){this.height=height;this.teardown=teardown;node=teardown?new dev.societybots.survival.ScaffoldTearDown():new dev.societybots.survival.ScaffoldUp(height);}
+   }
+   private static int scaffoldCount(LightUnitEntity worker){int count=0;var inv=worker.engineeringSupplies();for(int i=0;i<inv.size();i++)if(inv.getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!inv.getStack(i).hasNbt())count+=inv.getStack(i).getCount();return count;}
+   public static boolean stashScaffold(LightUnitEntity worker,Task task,ItemStack stack){
+      if(!task.scaffold())return false;
+      var remainder=worker.engineeringSupplies().addStack(stack);if(!remainder.isEmpty())worker.dropStack(remainder);return true;
+   }
+   public static boolean scaffoldStep(ServerWorld world,LightUnitEntity worker,UUID owner,Task task){
+      var p=get(world).projects.get(task.project());if(p==null||!p.crew.containsKey(worker.unitId())||!Objects.equals(owner,p.crewOwner)||!scope(world,p))return false;
+      var debt=p.scaffolds.get(worker.unitId());
+      boolean down=task.deliver()||isBox(world,task)||Math.abs(task.pos().getX()-worker.getBlockX())+Math.abs(task.pos().getZ()-worker.getBlockZ())>5;
+      if(down && debt!=null&&!debt.isEmpty()) {p.scaffoldActions.compute(worker.unitId(),(id,a)->a!=null&&a.teardown?a:new ScaffoldAction(0,true));return true;}
+      if(!isBox(world,task)&&task.pos().getY()>worker.getBlockY()+2&&Math.abs(task.pos().getX()-worker.getBlockX())+Math.abs(task.pos().getZ()-worker.getBlockZ())<=5){
+         p.scaffoldActions.putIfAbsent(worker.unitId(),new ScaffoldAction(task.pos().getY(),false));return true;
+      }
+      return p.scaffoldActions.containsKey(worker.unitId());
+   }
+   private static void scaffoldTick(ServerWorld world){
+      for(var p:get(world).projects.values()) {
+         if(p.finished())p.scaffolds.forEach((worker,debt)->{if(!debt.isEmpty())p.scaffoldActions.putIfAbsent(worker,new ScaffoldAction(0,true));});
+         for(var entry:List.copyOf(p.scaffoldActions.entrySet())) {
+            if(!(world.getEntity(entry.getKey()) instanceof LightUnitEntity worker)||!worker.engineeringReady()||!LightUnitEconomy.ownedBy(world.getServer(),entry.getKey(),p.crewOwner)||!scope(world,p))continue;
+            var action=entry.getValue();var debt=p.scaffolds.computeIfAbsent(entry.getKey(),k->new java.util.ArrayDeque<>());var allowed=permit(world,p);
+            var context=new dev.societybots.survival.ScaffoldUp.Context(){
+               public int height(){return worker.getBlockY()+2;}
+               public boolean hasDebt(){return !debt.isEmpty();}
+               public boolean pillar(){
+                  if(action.root==null){if(!worker.isOnGround())return false;action.root=worker.getBlockPos().toImmutable();}
+                  var root=action.root;
+                  if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||!allowed.test(root)||!allowed.test(root.up(2))
+                     ||p.hosted&&(!ContractCompanions.allows(world,worker.unitId(),root)||!ContractCompanions.allows(world,worker.unitId(),root.up(2)))||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
+                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root).isAir()||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
+                     ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
+                  int slot=-1;for(int i=0;i<worker.engineeringSupplies().size();i++)if(worker.engineeringSupplies().getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!worker.engineeringSupplies().getStack(i).hasNbt()){slot=i;break;}
+                  if(slot<0)return false;worker.getNavigation().stop();worker.getJumpControl().setActive();
+                  if(worker.getY()<root.getY()+1.01)return false;
+                  if(!throttle(world,false,1))return false;
+                  if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){worker.engineeringSupplies().getStack(slot).decrement(1);debt.addLast(root);action.root=null;get(world).markDirty();return true;}return false;
+               }
+               public boolean tearLast(){
+                  var block=debt.peekLast();if(block==null)return true;
+                  if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,block,p.territoryEpoch)||!allowed.test(block)||!WorkWalk.loaded(world,block)||p.hosted&&!ContractCompanions.allows(world,worker.unitId(),block))return false;
+                  if(!world.getBlockState(block).isOf(Blocks.DIRT)){debt.removeLast();get(world).markDirty();return true;}
+                  if(!worker.isOnGround()||!block.isWithinDistance(worker.getEyePos(),4.0)||!world.getFluidState(block.down()).isEmpty()
+                     ||!world.getBlockState(block.down()).isFullCube(world,block.down())||!world.getOtherEntities(worker,new Box(block).stretch(0,2,0),Entity::isAlive).isEmpty()
+                     ||p.positions.containsKey(block)||!throttle(world,true,1))return false;
+                  if(world.breakBlock(block,false,worker)) {var remainder=worker.engineeringSupplies().addStack(new ItemStack(net.minecraft.item.Items.DIRT));if(!remainder.isEmpty())worker.dropStack(remainder);debt.removeLast();get(world).markDirty();return true;}return false;
+               }
+            };
+            if(action.node.tickTree(context))p.scaffoldActions.remove(entry.getKey());
+         }
+      }
+   }
+
    private static boolean ready(ServerWorld var0, BlueprintProjects.Project var1, BlueprintCatalog.Cell var2, Predicate<BlockPos> var3) {
       BlockPos var4 = var2.pos();
       BlockState var5 = var2.state();
@@ -1026,8 +1098,14 @@ public final class BlueprintProjects extends PersistentState {
       return var4 == null ? null : new BlueprintProjects.Escort(var4.point(), var4.stop());
    }
 
+   public static boolean mayTraverse(ServerWorld world,UUID worker,BlockPos point){
+      for(var p:get(world).projects.values())if(p.crew.containsKey(worker)&&(!p.finished()||p.hasScaffolds())&&scope(world,p)
+         &&LightUnitEconomy.ownedBy(world.getServer(),worker,p.crewOwner)&&permit(world,p).test(point)
+         &&(!p.hosted||ContractCompanions.allows(world,worker,point)))return true;return false;
+   }
+
    public static boolean crewAssigned(ServerWorld var0, UUID var1) {
-      return get(var0).projects.values().stream().anyMatch(var2 -> !var2.finished() && exists(var0, var2.id) && var2.crew.containsKey(var1) && (!var2.autonomous || scope(var0, var2)));
+      return get(var0).projects.values().stream().anyMatch(var2 -> (!var2.finished()||var2.hasScaffolds()) && exists(var0, var2.id) && var2.crew.containsKey(var1) && (!var2.autonomous || scope(var0, var2)));
    }
 
    public static boolean isBox(ServerWorld var0, BlueprintProjects.Task var1) {
@@ -1064,7 +1142,7 @@ public final class BlueprintProjects extends PersistentState {
                      BlueprintCatalog.Cell var10 = var6.cells.get(var8);
                      BlockPos var11 = var10.pos();
                      BlockState var12 = var10.state();
-                     if (var11.getY() == var6.cells.get(var6.done.nextClearBit(0)).pos().getY() && ready(var0, var6, var10, var7) && usable(var0, var11, var12)
+                     if (var6.queue.ready(var8) && ready(var0, var6, var10, var7) && usable(var0, var11, var12)
                         )
                       {
                         BlockPos var13 = partner(var10);
@@ -1072,6 +1150,7 @@ public final class BlueprintProjects extends PersistentState {
                         BlockState var15 = var14 < 0 ? null : var6.cells.get(var14).state();
                         if ((var13 == null || !var6.hosted || ContractCompanions.allows(var0,var1.unitId(),var13)) && (var13 == null
                            || usable(var0, var13, var15) && (!var6.autonomous || VillageSettlements.constructionClear(var0, var6.employer, var13)))) {
+                           if (!throttle(var0, false, var13 == null ? 1 : 2)) return false;
                            var4.decrement(var3.count());
                            if (!var0.setBlockState(var11, var12, 2)) {
                               var4.increment(var3.count());
@@ -1278,6 +1357,11 @@ public final class BlueprintProjects extends PersistentState {
          var5.putLong("warehouse", var3.warehouse.asLong());
          var5.putLong("staging", var3.staging.asLong());
          var5.putLongArray("finished", var3.done.toLongArray());
+         var5.putInt("revision", var3.revision);
+         ProjectProgress.write(var5,var3.queue);
+         NbtList scaffoldRows=new NbtList();
+         var3.scaffolds.forEach((worker,debt)->{ var r=new NbtCompound();r.putUuid("worker",worker);r.putLongArray("blocks",debt.stream().mapToLong(BlockPos::asLong).toArray());scaffoldRows.add(r); });
+         var5.put("scaffolds",scaffoldRows);
          NbtList var6 = new NbtList();
          var3.crew.forEach((var1, var2x) -> {
             NbtCompound var3x = new NbtCompound();
@@ -1316,7 +1400,7 @@ public final class BlueprintProjects extends PersistentState {
          try {
             NbtCompound var4 = var2.getCompound(var3);
             NbtList var5 = var4.getList("queue", 10);
-            if (!var5.isEmpty() && var5.size() <= 12000) {
+            if (!var5.isEmpty()) {
                ArrayList var6 = new ArrayList();
 
                for (int var7 = 0; var7 < var5.size(); var7++) {
@@ -1339,6 +1423,7 @@ public final class BlueprintProjects extends PersistentState {
                   BlockPos.fromLong(var4.getLong("staging")),
                   var6
                );
+               var13.revision=var4.getInt("revision");
                var13.autonomous = var4.getBoolean("autonomous");
                var13.hosted=var4.getBoolean("hosted"); var13.cancelled=var4.getBoolean("cancelled");
                var13.escrow=var4.getString("escrow"); var13.amount=var4.getString("amount"); var13.currency=var4.getString("currency");
@@ -1346,7 +1431,8 @@ public final class BlueprintProjects extends PersistentState {
                var13.expiresAtTick=var4.getLong("expiresAtTick");
                var13.hostState="PREPARING";
                var13.territoryEpoch = var4.getLong("territoryEpoch");
-               BitSet var14 = BitSet.valueOf(var4.getLongArray("finished"));
+               BitSet var14 = ProjectProgress.read(var4,var13.queue);
+               if(var14.length()>var6.size())throw new IllegalArgumentException("saved progress out of bounds");
 
                for (int var15 = var14.nextSetBit(0); var15 >= 0 && var15 < var6.size(); var15 = var14.nextSetBit(var15 + 1)) {
                   var13.complete(var15);
@@ -1361,6 +1447,11 @@ public final class BlueprintProjects extends PersistentState {
                   var13.permits.read(var11.getUuid("id"), var11);
                }
 
+               var scaffoldRows=var4.getList("scaffolds",10);
+               for(int i=0;i<scaffoldRows.size();i++){
+                  var r=scaffoldRows.getCompound(i);var worker=r.getUuid("worker");if(!var13.crew.containsKey(worker))throw new IllegalArgumentException("scaffold owner");
+                  var debt=new java.util.ArrayDeque<BlockPos>();for(long value:r.getLongArray("blocks")){var pos=BlockPos.fromLong(value);if(var13.positions.containsKey(pos)||pos.equals(var13.warehouse)||pos.equals(var13.staging))throw new IllegalArgumentException("scaffold overlaps project");debt.add(pos);}var13.scaffolds.put(worker,debt);
+               }
                var1.projects.put(var13.id, var13);
             }
          } catch (RuntimeException var12) {
@@ -1400,11 +1491,16 @@ public final class BlueprintProjects extends PersistentState {
       final BlockPos staging;
       final List<BlueprintCatalog.Cell> cells;
       final Map<BlockPos, Integer> positions = new HashMap<>();
+      final Map<Item,Integer> materialNeed=new HashMap<>();
       final List<BlockPos> parcelRepresentatives;
       long territoryEpoch;
       final BitSet done = new BitSet();
+      final dev.societybots.core.LayeredWorkQueue queue;
+      int revision;
       final Map<Integer, BlueprintProjects.Lease> leases = new HashMap<>();
       final Map<UUID, Boolean> crew = new LinkedHashMap<>();
+      final Map<UUID,java.util.ArrayDeque<BlockPos>> scaffolds=new LinkedHashMap<>();
+      final Map<UUID,ScaffoldAction> scaffoldActions=new HashMap<>();
       final HostedPermits permits = new HostedPermits();
       UUID crewOwner;
       BlueprintProjects.Condition reported;
@@ -1426,6 +1522,7 @@ public final class BlueprintProjects extends PersistentState {
          this.staging = var7;
          this.cells = List.copyOf(var8);
          this.remaining = var8.size();
+         this.queue = new dev.societybots.core.LayeredWorkQueue(cells.size(), i -> cells.get(i).pos().getY(), false, done);
 
          Map<Long, BlockPos> parcels = new HashMap<>();
          parcels.put(net.minecraft.util.math.ChunkPos.toLong(var6), var6);
@@ -1433,11 +1530,13 @@ public final class BlueprintProjects extends PersistentState {
          for (int var9 = 0; var9 < var8.size(); var9++) {
             BlockPos pos = var8.get(var9).pos();
             this.positions.put(pos, var9);
+            var block=var8.get(var9).state();if(block!=null&&!BlueprintCatalog.follower(block))materialNeed.merge(BlueprintCatalog.item(block),BlueprintCatalog.cost(block),Math::addExact);
             parcels.putIfAbsent(net.minecraft.util.math.ChunkPos.toLong(pos), pos);
          }
          this.parcelRepresentatives = List.copyOf(parcels.values());
       }
 
+      boolean hasScaffolds() {return scaffolds.values().stream().anyMatch(debt->!debt.isEmpty());}
       boolean finished() {
          return this.remaining == 0;
       }
@@ -1445,12 +1544,15 @@ public final class BlueprintProjects extends PersistentState {
       void complete(int var1) {
          if (!this.done.get(var1)) {
             this.done.set(var1);
+            this.queue.complete(var1);
+            var block=cells.get(var1).state();if(block!=null&&!BlueprintCatalog.follower(block))materialNeed.computeIfPresent(BlueprintCatalog.item(block),(item,count)->count-BlueprintCatalog.cost(block));
             this.remaining--;
             this.leases.remove(var1);
          }
       }
    }
 
-   public record Task(UUID project, BlockPos pos, Item item, int count, boolean deliver) {
+   public record Task(UUID project, BlockPos pos, Item item, int count, boolean deliver, boolean scaffold) {
+      public Task(UUID project,BlockPos pos,Item item,int count,boolean deliver){this(project,pos,item,count,deliver,false);}
    }
 }

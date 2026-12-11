@@ -585,6 +585,9 @@ public final class LightUnitEntity extends VillagerEntity {
                   return;
                }
 
+               if (this.campaign == LightUnitRecord.Status.OWNED && var7.kind() == LightUnitLedger.Kind.WORKER
+                     && dev.societybots.fabric.RegionalWorks.lightTick(var5,this,var7.owner())) return;
+
                if (this.campaign == LightUnitRecord.Status.OWNED
                   && var7.kind() == LightUnitLedger.Kind.WORKER
                   && this.kind == WorkerWork.Kind.IDLE
@@ -722,11 +725,22 @@ public final class LightUnitEntity extends VillagerEntity {
       return var0;
    }
 
+   public SimpleInventory engineeringCargo() { return this.cargo; }
+   public SimpleInventory engineeringSupplies() { return this.supplies; }
+   public boolean engineeringReady() { return this.hunger>=5 && !WorkerWork.needsRecovery(this.getHealth(),this.getMaxHealth(),this.resting); }
+   public boolean engineeringApproach(ServerWorld world,BlockPos point) {
+      if(!this.engineeringReady())return false;
+      this.state=WorkerWork.State.WORKING;
+      return this.projectApproach(world,point);
+   }
+   public void engineeringSpent() { this.spend(); }
+
    public boolean blueprintAvailable(UUID var1) {
       return this.isAlive()
          && this.campaign == LightUnitRecord.Status.OWNED
          && this.kind == WorkerWork.Kind.IDLE
          && !this.busyCargo()
+         && !dev.societybots.fabric.RegionalWorks.assigned(this.getWorld().getServer(),this.unitId())
          && this.getMainHandStack().isEmpty()
          && this.belongs(var1);
    }
@@ -797,10 +811,11 @@ public final class LightUnitEntity extends VillagerEntity {
                   this.blueprintBlocked = 0;
                }
 
+               if (BlueprintProjects.scaffoldStep(var1,this,var2,var6)) return true;
                if (!WorkerLand.loaded(var1, var7) || !this.blueprintCorridor(var1, var7)) {
                   this.pause(WorkerWork.State.UNAVAILABLE);
                   return true;
-               } else if (!this.nearOrWalk(var1, var7)) {
+               } else if (!this.projectApproach(var1, var7)) {
                   if (++this.blueprintBlocked >= 9) {
                      this.pause(WorkerWork.State.BLOCKED);
                      BlueprintProjects.routeBlocked(var1, var6);
@@ -813,6 +828,7 @@ public final class LightUnitEntity extends VillagerEntity {
                      if (var4.isEmpty()) {
                         ItemStack var9 = BlueprintProjects.take(var1, this, var2, var6);
                         if (!var9.isEmpty()) {
+                           if(BlueprintProjects.stashScaffold(this,var6,var9)) return true;
                            this.equipStack(EquipmentSlot.MAINHAND, var9);
                            this.setEquipmentDropChance(EquipmentSlot.MAINHAND, 1.0F);
                            this.carrying = true;
@@ -842,8 +858,14 @@ public final class LightUnitEntity extends VillagerEntity {
       }
    }
 
+   private boolean projectApproach(ServerWorld world,BlockPos target) {
+      if(target.isWithinDistance(this.getPos(),3.0)){this.stopWalking();return true;}
+      var waypoint=this.segmentGoal(target);
+      this.nearOrWalk(world,waypoint,26.0);return false;
+   }
+
    private boolean blueprintCorridor(ServerWorld var1, BlockPos var2) {
-      return this.loadedCorridor(var1, var2, 26.0);
+      return this.loadedCorridor(var1, this.segmentGoal(var2), 26.0);
    }
 
    private boolean loadedCorridor(ServerWorld var1, BlockPos var2, double var3) {

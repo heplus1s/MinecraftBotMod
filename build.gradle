@@ -32,3 +32,11 @@ tasks.register('coreChecks', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.societybots.core.Checks'
 }
+
+// External structures are installed server-side. Packaging one is a release failure.
+tasks.named('remapJar') {
+    doLast {
+        def packed = zipTree(archiveFile.get().asFile).matching { include '**/*.nbt', '*.nbt' }.files
+        if (!packed.isEmpty()) throw new GradleException("External NBT in remapped jar: " + packed)
+    }
+}

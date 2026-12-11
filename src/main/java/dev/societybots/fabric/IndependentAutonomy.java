@@ -1238,7 +1238,8 @@ public final class IndependentAutonomy {
         if (!WorldCounters.nearby(s.bot, CounterVisit.Service.SHOP)) return false;
         for (Item item : java.util.List.of(Items.COAL, Items.RAW_IRON, Items.RAW_COPPER, Items.DIAMOND, Items.COBBLESTONE, Items.COBBLED_DEEPSLATE)) {
             int before = count(s.bot, item);
-            int qty = Math.min(Math.min(s.gathered.getOrDefault(item, 0), before), 8);
+            int qty = LordBusiness.saleQuantity(s.bot,item,before,s.gathered.getOrDefault(item,0),8);
+            if(qty<4)continue;
             if (!dev.societybots.core.ProfessionChains.maySell(FabricLoader.getInstance().isModLoaded("shopmod"),
                     WorldCounters.nearby(s.bot, CounterVisit.Service.SHOP), s.gathered.getOrDefault(item,0), before)) continue;
             String key = Registries.ITEM.getId(item).toString();
@@ -1249,7 +1250,7 @@ public final class IndependentAutonomy {
                 LOG.info("SB_SHOP bot={} status={} item={} quantity={} total={}",
                         s.bot.getName().getString(),result.status(),key,qty,result.total());
                 if (result.status().equals("QUOTE_REFUSED")) continue;
-                if (result.sold()) ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "DEPOSIT_OR_SELL");
+                if (result.sold()) { LordBusiness.sold(s.bot,result.total()); ProfessionTrace.step(s.bot, dev.societybots.core.BotOccupation.Profession.MINER, "DEPOSIT_OR_SELL"); }
                 return result.sold();
             } finally {
                 int consumed = Math.max(0, before - count(s.bot, item));
