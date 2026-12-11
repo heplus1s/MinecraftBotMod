@@ -47,7 +47,7 @@ final class PlanFeedback {
       } catch (RuntimeException disconnected) {
          // The connection can close after PlayerManager's online lookup.
       } finally {
-         LoggerFactory.getLogger("SocietyBots").info(message);
+         LoggerFactory.getLogger("societybots-survival").info("SB_PLAN {}", message);
       }
    }
 }
