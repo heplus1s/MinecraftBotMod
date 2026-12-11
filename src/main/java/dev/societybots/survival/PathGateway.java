@@ -1,6 +1,7 @@
 package dev.societybots.survival;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 /** Original bounded A*: worker closures contain snapshots and values exclusively. */
 public final class PathGateway implements AutoCloseable {
     public enum Status { FOUND, FAIL, BUDGET_EXHAUSTED }
@@ -15,20 +16,41 @@ public final class PathGateway implements AutoCloseable {
     private record Open(State state,double g,double f,long order) {}
     private record Link(State parent,Step step) {}
     private final ThreadPoolExecutor pool;
+    private final AtomicInteger peakQueueDepth=new AtomicInteger();
     public PathGateway() {
         int threads=Math.max(2,Math.min(4,Runtime.getRuntime().availableProcessors()-1));
         pool=new ThreadPoolExecutor(threads,threads,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(64),r->{
             Thread t=new Thread(r,"societybots-path");t.setDaemon(true);return t;
         },new ThreadPoolExecutor.AbortPolicy());
     }
-    public int queueDepth() { return pool.getQueue().size(); }
+    /** Current waiting plus in-flight work; observations also contribute to the sampling peak. */
+    public int queueDepth() {
+        // Read active first so a queued-to-running transfer is not counted twice.
+        int depth=pool.getActiveCount()+pool.getQueue().size();
+        peakQueueDepth.accumulateAndGet(depth,Math::max);
+        return depth;
+    }
+    /** Peak since the previous drain, including work still running at this sample. */
+    public int drainPeakQueueDepth() {
+        queueDepth();
+        return peakQueueDepth.getAndSet(0);
+    }
     public CompletableFuture<Plan> submit(BlockSnapshot snapshot,Request request,TickBudget budget) {
         return submit(snapshot,request,List.of(request.goal()),budget);
     }
     public CompletableFuture<Plan> submit(BlockSnapshot snapshot,Request request,Collection<CellPos> goals,TickBudget budget) {
         Set<CellPos> copied=Set.copyOf(goals);
         if(copied.isEmpty()) throw new IllegalArgumentException("empty path goals");
-        try { return CompletableFuture.supplyAsync(()->search(snapshot,request,copied,budget),pool); }
+        try {
+            var future=CompletableFuture.supplyAsync(()->{
+                // A short search may finish before the submitting thread observes the executor.
+                queueDepth();
+                try { return search(snapshot,request,copied,budget); }
+                finally { queueDepth(); } // Retain work that continued after the previous drain.
+            },pool);
+            queueDepth();
+            return future;
+        }
         catch(RejectedExecutionException busy) { return CompletableFuture.completedFuture(new Plan(Status.BUDGET_EXHAUSTED,List.of(),0)); }
     }
     public static double baseCost(MovePrimitive move) {

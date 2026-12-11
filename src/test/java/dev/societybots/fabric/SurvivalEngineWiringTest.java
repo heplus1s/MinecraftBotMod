@@ -48,6 +48,16 @@ class SurvivalEngineWiringTest {
         requires("survival/PathGateway","submit","CompletableFuture","supplyAsync");
         requires("survival/PathGateway","search","TickBudget","node");
     }
+    @Test void survivalProbePublishesDrainedPathLoadPeak() throws Exception {
+        requires("fabric/SurvivalRuntime","probe","PathGateway","drainPeakQueueDepth");
+        var probe=calls(code("fabric/SurvivalRuntime"),"probe");
+        int nodes=-1,drain=-1;
+        for(int i=0;i<probe.size();i++) {
+            if(probe.get(i).owner.endsWith("/TickBudget") && probe.get(i).name.equals("nodes")) nodes=i;
+            if(probe.get(i).owner.endsWith("/PathGateway") && probe.get(i).name.equals("drainPeakQueueDepth")) drain=i;
+        }
+        assertTrue(nodes>=0 && drain>nodes,"read expansion tokens before consuming their worker's load peak");
+    }
     @Test void transientCurrentFootingFailureCannotShortCircuitCaptureOrPendingPlan() throws Exception {
         // Check the real adapter's dispatch order without booting a Minecraft server.
         var tick=calls(code("fabric/SurvivalWalk"),"tick");
