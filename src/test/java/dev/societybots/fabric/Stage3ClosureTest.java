@@ -36,10 +36,22 @@ class Stage3ClosureTest {
   Stage3WiringTest.requires("fabric/TributeMandate","create","human","vassal","getUuid","authorize");
   Stage3WiringTest.requires("fabric/TributeMandate","revoke","human","revokeDismissedContract");
   for(var method:Stage3WiringTest.type("fabric/TributeMandate").methods)for(var ins:method.instructions)
-   if(ins instanceof MethodInsnNode call)assertFalse(Set.of("authenticated","postPayment","transfer","setBalance","creditUnbacked").contains(call.name),call.name);
-  // Missing ledger inflow cannot be replaced by a sampled balance or a made-up income.
-  Stage3WiringTest.requires("fabric/TributeMandate","netInflow","empty");
-  assertTrue(Stage3WiringTest.calls("fabric/TributeMandate","pay").isEmpty());
+   if(ins instanceof MethodInsnNode call)assertFalse(Set.of("authenticated","transfer","setBalance","creditUnbacked").contains(call.name),call.name);
+  Stage3WiringTest.requires("fabric/TributeMandate","activate","centralBalance","capture");
+  Stage3WiringTest.requires("fabric/TributeMandate","netInflow","centralBalance","capture","netInflow");
+  Stage3WiringTest.requires("core/TributeSnapshots","netInflow","subtract","max");
+  assertTrue(strings("fabric/TributeMandate","centralBalance").contains("centralBalance"));
+  assertTrue(strings("fabric/TributeMandate","pay").contains("postPayment"));
+  assertTrue(strings("fabric/TributeMandate","receipt").contains("paymentReceipt"));
+  Stage3WiringTest.requires("fabric/TributeMandate","payment","from","to","mandate","operation","amount","invoke","mapReceipt");
+  Stage3WiringTest.requires("fabric/LordBusiness","install","settleTributes");
+  Stage3WiringTest.requires("fabric/LordBusiness","settleTributes","due","settle","markDirty");
+  Stage3WiringTest.requires("fabric/LordBusiness","syncFealty","expires");
+ }
+ private static List<String> strings(String type,String method)throws Exception{
+  return Stage3WiringTest.type(type).methods.stream().filter(m->m.name.equals(method))
+   .flatMap(m->Arrays.stream(m.instructions.toArray())).filter(i->i instanceof LdcInsnNode)
+   .map(i->((LdcInsnNode)i).cst).filter(String.class::isInstance).map(String.class::cast).toList();
  }
  @Test void lightSafetyRetainsCorridorOwnerDropsPauseAndAuthorizedBlueprintOrdering() throws Exception {
   Stage3WiringTest.requires("militia/LightUnitEntity","blueprintAvailable","belongs","assigned");

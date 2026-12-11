@@ -17,7 +17,9 @@ public final class LordEconomy {
  }
  public interface Bank {
   boolean create(Mandate mandate);boolean revoke(Mandate mandate);
-  /** Actual bank ledger inflows minus outflows in [start,end), never a sampled balance difference. */
+  /** Verified bank net increase for a completed period. When no interval ledger API exists,
+   * BotMod may use max(0, end balance - opening balance) from persisted bank balance snapshots.
+   * Missing observations are unavailable, never invented income or a zero opening balance. */
   Optional<BigDecimal> netInflow(UUID account,long start,long end);
   Receipt receipt(Due payment);Receipt pay(Due payment);
  }
