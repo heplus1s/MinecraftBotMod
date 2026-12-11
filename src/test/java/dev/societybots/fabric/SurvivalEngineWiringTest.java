@@ -56,7 +56,7 @@ class SurvivalEngineWiringTest {
             if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("capture")) capture=i;
             if(call.owner.equals("java/util/concurrent/CompletableFuture") && call.name.equals("getNow")) receive=i;
             if(call.name.equals("isOnGround")) ground=i;
-            if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("liveFooting") && footing<0) footing=i;
+            if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("currentFooting") && footing<0) footing=i;
             if(call.owner.endsWith("/PathGateway$Step") && call.name.equals("to") && edge<0) edge=i;
             if(call.owner.endsWith("/CarpetMotion") && call.name.equals("move")) { if(motor<0) motor=i;lastMotor=i; }
         }
@@ -64,7 +64,7 @@ class SurvivalEngineWiringTest {
         assertTrue(ground>capture && ground>receive,
             "current support must not reject snapshot capture, a pending future, or its completed plan");
         assertTrue(footing>ground && motor>footing && edge>footing && lastMotor>edge,
-            "current footing precedes both same-cell centering and normal plan-step movement");
+            "grounded contact precedes both same-cell centering and normal plan-step movement");
         requires("fabric/SurvivalWalk","capture","PathGateway","submit");
     }
     @Test void staleTreeWalkUsesAlternativesAndLiveHarvestChecksInsteadOfImmediatelyFailingSkill() throws Exception {

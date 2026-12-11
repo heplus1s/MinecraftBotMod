@@ -3,6 +3,7 @@ package dev.societybots.fabric;
 import dev.societybots.survival.*;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import net.minecraft.block.*;
 import net.minecraft.item.BlockItem;
@@ -43,6 +44,7 @@ final class SurvivalWalk {
     private ScaffoldUp scaffoldUp;
     private CellPos scaffoldFrom;
     private static final int R=7,LOW=-3,HIGH=5,SIDE=2*R+1,VOLUME=SIDE*SIDE*(HIGH-LOW+1);
+    private static final double FOOT_CONTACT=0.02;
 
     private SurvivalWalk(ServerPlayerEntity bot,BlockPos target,boolean interaction,CarpetMotion motor) {
         this.bot=bot;this.world=bot.getServerWorld();this.target=target.toImmutable();this.interaction=interaction;this.motion=motor;
@@ -102,7 +104,7 @@ final class SurvivalWalk {
         if(!centering && step>=plan.steps().size()) { plan=null;capture.clear();captureIndex=0;return Result.MOVING; }
         // Transient current support must not prevent snapshot capture or async submission.
         // Revalidate it once a plan step is ready to execute, before any motor or clearing action.
-        if(bot.isOnGround() && !liveFooting(bot.getX(),bot.getY(),bot.getZ())) return retry("current_footing",now,false);
+        if(bot.isOnGround() && !currentFooting()) return waitForFooting();
         if(centering) {
             var stance=block(goal);
             if(!bodyClear(stance) || !bodyClear(stance.up()) || !liveFooting(goal.x()+0.5,goal.y(),goal.z()+0.5))
@@ -143,6 +145,11 @@ final class SurvivalWalk {
         if(!liveFooting(to.getX()+0.5,to.getY(),to.getZ()+0.5)) return retry("landing_changed",now,false);
         if(!sweptSupport(edge)) return retry("crossing_changed",now,false);
         return motion.move(bot.getPos(),Vec3d.ofBottomCenter(to))?Result.MOVING:blocked("motor_unavailable");
+    }
+    private Result waitForFooting() {
+        // Keep the ready plan while physics settles. No-progress and total deadlines still apply;
+        // resnapshotting the same stationary pose cannot repair contact or justify spending a route retry.
+        motion.stop();return Result.MOVING;
     }
     private Result blocked(String reason) { motion.stop();blockReason=reason;return Result.BLOCKED; }
     private Result retry(String reason,long now,boolean rejectGoal) {
@@ -260,14 +267,47 @@ final class SurvivalWalk {
         return true;
     }
     private boolean liveFooting(double x,double y,double z) {
+        return liveFooting(x,y,z,this::supportSurfaces);
+    }
+    private List<Box> supportSurfaces(BlockPos p) {
+        if(!allowed(p) || !world.getFluidState(p).isEmpty()) return List.of();
+        var state=world.getBlockState(p);
+        if(state.getBlock() instanceof FallingBlock || state.isOf(Blocks.MAGMA_BLOCK)) return List.of();
+        return state.getCollisionShape(world,p).getBoundingBoxes();
+    }
+    static boolean liveFooting(double x,double y,double z,Function<BlockPos,List<Box>> surfaces) {
         return BlockSnapshot.supportedCorners(x,z,(cx,cz)->{
-            BlockPos below=BlockPos.ofFloored(cx,y-0.001,cz);
-            if(!allowed(below) || !world.getFluidState(below).isEmpty()) return false;
-            var state=world.getBlockState(below);
-            if(state.getBlock() instanceof FallingBlock || state.isOf(Blocks.MAGMA_BLOCK)) return false;
-            return state.getCollisionShape(world,below).getBoundingBoxes().stream().anyMatch(b->
-                cx>=below.getX()+b.minX && cx<=below.getX()+b.maxX && cz>=below.getZ()+b.minZ && cz<=below.getZ()+b.maxZ && Math.abs(y-below.getY()-b.maxY)<0.02);
+            // Search the whole contact tolerance: y-0.001 alone selects air just above an integer top.
+            for(int by=MathHelper.floor(y-FOOT_CONTACT);by<=MathHelper.floor(y+FOOT_CONTACT);by++) {
+                var p=BlockPos.ofFloored(cx,by,cz);
+                for(var b:surfaces.apply(p)) if(cx>=p.getX()+b.minX && cx<=p.getX()+b.maxX
+                        && cz>=p.getZ()+b.minZ && cz<=p.getZ()+b.maxZ && Math.abs(y-p.getY()-b.maxY)<FOOT_CONTACT) return true;
+            }
+            return false;
         })>=3;
+    }
+    private boolean currentFooting() {
+        return currentFooting(bot.getBoundingBox(),this::allowed,this::supportSurfaces);
+    }
+    static boolean currentFooting(Box body,Predicate<BlockPos> allowed,Function<BlockPos,List<Box>> surfaces) {
+        int minX=MathHelper.floor(body.minX+1.0e-7),maxX=MathHelper.floor(body.maxX-1.0e-7);
+        int minZ=MathHelper.floor(body.minZ+1.0e-7),maxZ=MathHelper.floor(body.maxZ-1.0e-7);
+        // Contact at one edge does not authorize the rest of the body's occupied columns.
+        for(int x=minX;x<=maxX;x++) for(int z=minZ;z<=maxZ;z++) {
+            var feet=BlockPos.ofFloored(x,body.minY,z);
+            if(!allowed.test(feet) || !allowed.test(feet.up())) return false;
+        }
+        // Vanilla contact can hold a grounded actor over an edge with fewer than three corners.
+        // Landing and swept support retain the stricter liveFooting check.
+        for(int x=minX;x<=maxX;x++) for(int z=minZ;z<=maxZ;z++)
+            for(int y=MathHelper.floor(body.minY-FOOT_CONTACT);y<=MathHelper.floor(body.minY+FOOT_CONTACT);y++) {
+                var p=new BlockPos(x,y,z);
+                if(!allowed.test(p)) continue;
+                for(var b:surfaces.apply(p)) if(Math.abs(body.minY-p.getY()-b.maxY)<FOOT_CONTACT
+                        && body.maxX>p.getX()+b.minX+1.0e-7 && body.minX<p.getX()+b.maxX-1.0e-7
+                        && body.maxZ>p.getZ()+b.minZ+1.0e-7 && body.minZ<p.getZ()+b.maxZ-1.0e-7) return true;
+            }
+        return false;
     }
     static boolean loaded(ServerWorld world,BlockPos p) { return WalkTerrain.loaded(world,p); }
     static boolean loadedBetween(ServerWorld world,BlockPos a,BlockPos b) {
