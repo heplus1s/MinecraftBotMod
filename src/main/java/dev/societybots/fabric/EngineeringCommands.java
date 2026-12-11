@@ -45,7 +45,7 @@ final class EngineeringCommands {
  private static RequiredArgumentBuilder<ServerCommandSource,net.minecraft.command.argument.PosArgument> pos(String name){return CommandManager.argument(name,BlockPosArgumentType.blockPos());}
  private static LiteralArgumentBuilder<ServerCommandSource> region(String name,boolean designated,boolean flatten){
   var end=pos("dump");
-  if(designated)end.then(CommandManager.argument("whitelist",StringArgumentType.word()).executes(c->start(c,true,false)));
+  if(designated)end.then(CommandManager.argument("whitelist",StringArgumentType.greedyString()).executes(c->start(c,true,false)));
   else end.executes(c->start(c,false,flatten));
   return CommandManager.literal(name).then(CommandManager.argument("workers",StringArgumentType.word()).then(pos("min").then(pos("max").then(pos("supply").then(end)))));
  }
