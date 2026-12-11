@@ -325,6 +325,10 @@ public final class LiveDiplomacy {
          Optional var5 = var1.ledger
             .transact(var2.to(), var2.id(), var3 ? DiplomacyLedger.Action.ACCEPT : DiplomacyLedger.Action.REJECT, now(var0), var4::role, LiveNobility.fealtyRanks(var0));
          if (var5.isEmpty()) {
+            if(var3&&(var2.action()==DiplomacyLedger.Action.PLEDGE||var2.action()==DiplomacyLedger.Action.INVITE)) {
+               var vassal=var0.getPlayerManager().getPlayer(var2.action()==DiplomacyLedger.Action.PLEDGE?var2.from():var2.to());
+               LordBusiness.fealtyChanged(var0,LiveHiring.human(vassal)?vassal:null);
+            }
             if (var3 && var2.action() == DiplomacyLedger.Action.TRUCE) {
                LiveNobility.confirmWarPeace(var0, var2.from(), var2.to());
             }
@@ -368,6 +372,13 @@ public final class LiveDiplomacy {
                if (var10.isPresent()) {
                   return (String)var10.orElseThrow();
                } else {
+                  if(var4==DiplomacyLedger.Action.LEAVE) LordBusiness.fealtyChanged(var3,null);
+                  if(var4==DiplomacyLedger.Action.ACCEPT&&var9.isPresent()
+                     &&(var9.get().action()==DiplomacyLedger.Action.PLEDGE||var9.get().action()==DiplomacyLedger.Action.INVITE)) {
+                     var proposal=var9.get();
+                     var vassal=var3.getPlayerManager().getPlayer(proposal.action()==DiplomacyLedger.Action.PLEDGE?proposal.from():proposal.to());
+                     LordBusiness.fealtyChanged(var3,LiveHiring.human(vassal)?vassal:null);
+                  }
                   if (var4 == DiplomacyLedger.Action.ACCEPT
                      && var9.isPresent()
                      && ((DiplomacyLedger.Proposal)var9.get()).action() == DiplomacyLedger.Action.TRUCE) {
@@ -495,8 +506,8 @@ public final class LiveDiplomacy {
          case BREAK -> "解盟";
          case WAR -> "宣战";
          case TRUCE -> "停战";
-         case INVITE -> "邀请效忠";
-         case PLEDGE -> "申请效忠";
+         case INVITE -> "邀请效忠（贡赋10%/24000 tick；本人获批后授权上限1 note，一期有效）";
+         case PLEDGE -> "申请效忠（贡赋10%/24000 tick；本人获批后授权上限1 note，一期有效）";
          case LEAVE -> "解除效忠";
          case ACCEPT -> "同意";
          case REJECT -> "拒绝";

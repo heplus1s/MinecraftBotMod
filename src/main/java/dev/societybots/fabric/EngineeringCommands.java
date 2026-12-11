@@ -23,6 +23,7 @@ final class EngineeringCommands {
     var owner=human(c);String id=StringArgumentType.getString(c,"project");if(!RegionalWorks.cancel(owner,id)&&!BlueprintProjects.cancel(owner,id))throw new IllegalArgumentException("no unique owned project");return "Project cancelled; physical cargo retained.";
    }))))
    .then(region("excavate",false,false)).then(region("flatten",false,true)).then(region("clear",true,false))
+   .then(CommandManager.literal("tribute").then(CommandManager.literal("activate").then(CommandManager.argument("cap",StringArgumentType.word()).executes(c->run(c,()->LordBusiness.approveTribute(human(c),new java.math.BigDecimal(StringArgumentType.getString(c,"cap"))))))))
    .then(CommandManager.literal("business").then(CommandManager.argument("lord",StringArgumentType.word()).executes(c->run(c,()->{
     var owner=human(c);var lord=player(c,StringArgumentType.getString(c,"lord"));if(!owner.hasPermissionLevel(2)&&!owner.getUuid().equals(lord.getUuid()))throw new IllegalArgumentException("own statistics or OP required");return LordBusiness.report(owner.getServer(),lord.getUuid());
    }))))
@@ -35,7 +36,11 @@ final class EngineeringCommands {
     var id=BlueprintProjects.engineering(owner,foreman,BlockPosArgumentType.getLoadedBlockPos(c,"warehouse"),BlockPosArgumentType.getLoadedBlockPos(c,"staging"),draft.cells());
     return "Fortification project="+id+" tier=T"+draft.tier()+" ring="+draft.layout().nx()+"x"+draft.layout().nz()+" cells="+draft.cells().size()+" estimatedMaterialCost="+draft.cost();
    })))))))))
-   .then(CommandManager.literal("blast").executes(c->{c.getSource().sendError(Text.literal("Controlled TNT world execution is unavailable. No TNT is placed or consumed. See docs/stage3-engineering.md."));return 0;}));
+   .then(CommandManager.literal("blast")
+    .executes(c->run(c,()->ControlledBlasts.status(human(c))))
+    .then(CommandManager.literal("cancel").executes(c->run(c,()->ControlledBlasts.cancel(human(c)))))
+    .then(CommandManager.literal("confirm").then(CommandManager.argument("code",StringArgumentType.word()).executes(c->run(c,()->ControlledBlasts.confirm(human(c),StringArgumentType.getString(c,"code"))))))
+    .then(CommandManager.literal("quote").then(pos("min").then(pos("max").then(pos("lever").then(CommandManager.argument("points",StringArgumentType.greedyString()).executes(c->run(c,()->ControlledBlasts.quote(human(c),BlockPosArgumentType.getLoadedBlockPos(c,"min"),BlockPosArgumentType.getLoadedBlockPos(c,"max"),BlockPosArgumentType.getLoadedBlockPos(c,"lever"),StringArgumentType.getString(c,"points"))))))))));
  }
  private static RequiredArgumentBuilder<ServerCommandSource,net.minecraft.command.argument.PosArgument> pos(String name){return CommandManager.argument(name,BlockPosArgumentType.blockPos());}
  private static LiteralArgumentBuilder<ServerCommandSource> region(String name,boolean designated,boolean flatten){

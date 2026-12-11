@@ -588,6 +588,9 @@ public final class LightUnitEntity extends VillagerEntity {
                if (this.campaign == LightUnitRecord.Status.OWNED && var7.kind() == LightUnitLedger.Kind.WORKER
                      && dev.societybots.fabric.RegionalWorks.lightTick(var5,this,var7.owner())) return;
 
+               if (this.campaign == LightUnitRecord.Status.OWNED && var7.kind() == LightUnitLedger.Kind.WORKER
+                     && dev.societybots.fabric.LordProduction.lightTick(var5,this,var7.owner())) return;
+
                if (this.campaign == LightUnitRecord.Status.OWNED
                   && var7.kind() == LightUnitLedger.Kind.WORKER
                   && this.kind == WorkerWork.Kind.IDLE
@@ -730,10 +733,28 @@ public final class LightUnitEntity extends VillagerEntity {
    public boolean engineeringReady() { return this.hunger>=5 && !WorkerWork.needsRecovery(this.getHealth(),this.getMaxHealth(),this.resting); }
    public boolean engineeringApproach(ServerWorld world,BlockPos point) {
       if(!this.engineeringReady())return false;
+      if(!WorkerLand.loaded(world,point)||!this.blueprintCorridor(world,point)) {this.pause(WorkerWork.State.UNAVAILABLE);return false;}
       this.state=WorkerWork.State.WORKING;
       return this.projectApproach(world,point);
    }
    public void engineeringSpent() { this.spend(); }
+   public void engineeringPause() { this.pause(WorkerWork.State.BLOCKED); }
+
+   public boolean productionWorker(UUID owner) {
+      if(!(this.getWorld() instanceof ServerWorld world))return false;
+      var unit=LightUnitEconomy.unit(world.getServer(),this.unitId());
+      return this.isAlive()&&unit!=null&&unit.kind()==LightUnitLedger.Kind.WORKER
+         &&LightUnitEconomy.ownedBy(world.getServer(),this.unitId(),owner);
+   }
+   public boolean productionAvailable(UUID owner) {
+      if(!this.productionWorker(owner))return false;
+      var world=(ServerWorld)this.getWorld();
+      return this.kind==WorkerWork.Kind.IDLE
+         &&this.ownerTasks.active()==null&&this.blueprintCargo==null&&this.getMainHandStack().isEmpty()&&this.engineeringReady()
+         &&!BlueprintProjects.crewAssigned(world,this.unitId())&&!dev.societybots.fabric.RegionalWorks.assigned(world.getServer(),this.unitId())
+         &&!dev.societybots.fabric.LordProduction.assigned(world.getServer(),this.unitId())
+         &&!QuickWarOrders.controlsLight(world,this.unitId())&&!WarSkirmishes.controlsLight(world,this.unitId());
+   }
 
    public boolean blueprintAvailable(UUID var1) {
       return this.isAlive()
@@ -741,6 +762,7 @@ public final class LightUnitEntity extends VillagerEntity {
          && this.kind == WorkerWork.Kind.IDLE
          && !this.busyCargo()
          && !dev.societybots.fabric.RegionalWorks.assigned(this.getWorld().getServer(),this.unitId())
+         && !dev.societybots.fabric.LordProduction.assigned(this.getWorld().getServer(),this.unitId())
          && this.getMainHandStack().isEmpty()
          && this.belongs(var1);
    }
@@ -811,11 +833,12 @@ public final class LightUnitEntity extends VillagerEntity {
                   this.blueprintBlocked = 0;
                }
 
-               if (BlueprintProjects.scaffoldStep(var1,this,var2,var6)) return true;
                if (!WorkerLand.loaded(var1, var7) || !this.blueprintCorridor(var1, var7)) {
                   this.pause(WorkerWork.State.UNAVAILABLE);
                   return true;
-               } else if (!this.projectApproach(var1, var7)) {
+               }
+               if (BlueprintProjects.scaffoldStep(var1,this,var2,var6)) return true;
+               if (!this.projectApproach(var1, var7)) {
                   if (++this.blueprintBlocked >= 9) {
                      this.pause(WorkerWork.State.BLOCKED);
                      BlueprintProjects.routeBlocked(var1, var6);
@@ -865,7 +888,16 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean blueprintCorridor(ServerWorld var1, BlockPos var2) {
-      return this.loadedCorridor(var1, this.segmentGoal(var2), 26.0);
+      var waypoint=this.segmentGoal(var2);
+      if(!this.loadedCorridor(var1,waypoint,26.0))return false;
+      var from=this.getBlockPos();
+      int steps=Math.max(Math.abs(waypoint.getX()-from.getX()),Math.max(Math.abs(waypoint.getY()-from.getY()),Math.abs(waypoint.getZ()-from.getZ())));
+      for(int i=0;i<=steps;i++) {
+         double t=steps==0?0:(double)i/steps;
+         var p=BlockPos.ofFloored(from.getX()+(waypoint.getX()-from.getX())*t,from.getY()+(waypoint.getY()-from.getY())*t,from.getZ()+(waypoint.getZ()-from.getZ())*t);
+         if(!this.movementPermitted(var1,p)||!this.movementPermitted(var1,p.up()))return false;
+      }
+      return true;
    }
 
    private boolean loadedCorridor(ServerWorld var1, BlockPos var2, double var3) {

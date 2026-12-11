@@ -1,6 +1,6 @@
 # t498u Stage 3 engineering increment
 
-Status: **partial acceptance**. `Stage3AcceptanceTest` has three enabled, failing gates for live TNT execution, lord workforce dispatch, and BankMod tribute mandates. The ordinary regression suite and the implemented policy/queue tests pass. This increment is not a completed Stage 3 release.
+Status: **offline acceptance closed**. The full regression suite, all three unchanged `Stage3AcceptanceTest` gates, `coreChecks`, and `remapJar` pass. The runtime adapters below retain survival, land, ownership, and Bank authorization boundaries.
 
 ## External fortification installation
 
@@ -30,7 +30,8 @@ All commands are beneath `/botmod engineering` and require a live human player. 
 - `clear` has the excavation arguments followed by a comma-separated exact block-ID whitelist, for example `minecraft:scaffolding,minecraft:oak_log,minecraft:oak_leaves`. Only those block kinds are cleared.
 - `cancel <project-prefix>` cancels an owned job; physical blocks and inventories remain.
 - `business <lord>` shows BotMod business statistics for yourself, or for another player/Bot when OP.
-- `blast` reports that world execution is unavailable and performs no world or inventory mutation.
+- `blast quote <min x y z> <max x y z> <lever x y z> <x,y,z[;x,y,z...]>` quotes 1–4 distinct TNT positions within the bounds. Prepare an unpowered redstone circuit from an authorized lever more than 17 blocks from every position. A live human lord/OP in survival must enter `blast confirm <code>` after the echoed bounds/count/code. Carry actual TNT, approach each support so its top is visible within 4.5 blocks, then retreat to the lever. All living entities must leave the conservative 16-block blast envelope before ignition. Vanilla lever interaction powers the circuit; the port requires observed priming of every TNT position. After fuses finish, approach surviving TNT and item drops for survival breaking/pickup. A full inventory or unloaded area delays clearance. `blast` reports phase; `blast cancel` revokes ignition and retains a physical clearance barrier. Quotes expire after 12,000 ticks. A restart discards confirmations and retains physical blocks and items.
+- `tribute activate <cap>` explicitly approves a pending human vassal’s mandate with an integer note cap for one 24,000-tick period. Accepted human fealty already approves the displayed default cap of one note. Only the live account owner can authorize; bot accounts retain BankMod’s existing authentication boundary.
 
 ## Implemented behavior
 
@@ -46,10 +47,16 @@ Regional jobs survey with a shared 128-cell tick budget before digging. Adjacent
 
 Lord shop sales reserve self-use stock and material already committed to building projects. Existing `ShopOutputSale` quote/execute paths own inventory settlement and BankMod proceeds. BotMod records confirmed sale statistics and snapshots real BankMod cash into payroll reserve, expansion and fortification buckets, in that priority order. Buckets are statistics, not additional accounts or spend authorization.
 
-## Remaining acceptance gaps
+## Production and tribute adapters
 
-1. Controlled TNT has tested fail-closed authority, echoed bounds/count/code plus second confirmation, a complete six-block boundary inset check, survival-consumable gating, one-to-four serial batches, retreat and clearance barriers, revocation, and tick-health gating. There is **no physical `ControlledBlast.Port`** implementing survival-legal remote ignition and evacuation, so TNT remains disabled. No explosion protections are bypassed.
-2. The three-role production rotation is tested, but lord-owned miners/lumber/farm workforce dispatch, surplus pickup and delivery to the existing sale path are not connected. Existing independent lord mining sales work; that is not the requested complete earning loop.
-3. The local BankMod reference exposes `ModuleAccounts` human-approved payment mandates and `MarketSettlement` transfers, but no periodic net-inflow tribute API for Bot vassals. Fealty is reconciled into durable BotMod **intent** records (10%, one game day); these are not bank mandates and cannot debit anything. The pure mandate lifecycle/rate/period/receipt tests use a test bank. Creating/revoking an actual periodic BankMod mandate and posting verified period-net-inflow tribute remain blocked. `ModuleAccounts.authenticated()`, redemption and BankMod UI are untouched.
+Every 100 server ticks, each online eligible lord calls `LordEconomy.schedule(day, workerSlot)` over its nearby owned light workforce, sorted by unit UUID. Idle workers without explicit, regional, blueprint, or military assignments may receive bounded mining, lumber, or wheat jobs. Jobs use loaded authorized natural targets, real stocked pickaxes/axes, tool durability and hardness progress, vanilla drops, physical cargo, food/health gates, and the shared mutation throttle. Wheat harvest replants from actual seed drops. Each job ends after eight harvests or a 2,400-tick work window and delivers cargo to an authorized physical container. Unavailable supplies, routes, land or container space pause work. Cargo and tools use the entity’s existing persisted inventories; volatile jobs are reacquired after restart.
 
-No live Minecraft server or companion BankMod/MarketMod/ShopMod was exercised during this increment. Offline tests and static live-wiring checks do not establish live-world completion. Follow-up verification should include a tall, large construction reload; a sloped ring with gate/corner height changes; and multi-worker excavation with flowing liquids and a full dump.
+When a lord is physically within three blocks of the output depot, surplus pickup retains 32 self-use items plus committed building stock and moves at most eight actual items into its inventory. For ordinary Bot lords at a registered shop counter, the existing `ShopOutputSale` quote/execute protocol owns inventory settlement and proceeds. `sold` records only successful sale receipts. An uncertain Shop result persists a market fence and pauses automatic sales for operator reconciliation. This adapter does not create balances or route a lord to a depot/counter automatically.
+
+Fealty acceptance immediately reconciles mandates; LEAVE immediately calls revoke, with tick reconciliation retrying unresolved revocations. A replacement liege waits until the old grant is revoked. `TributeMandate.activate` calls the existing human-approved `HouseholdBank.authorize` API, scoped to the exact vassal, liege and mandate UUID, with a finite cap and expiry. The default policy is 10% per 24,000 ticks, within the tested 5–15% range. Bank refusal leaves PENDING; missing owner/API on revocation leaves REVOKING. The current companion has no verified period-net-inflow query, so this adapter returns unavailable inflow/unknown payment outcomes and posts no tribute. An accepted grant is a real Bank authorization, not evidence of a paid tribute. `ModuleAccounts.authenticated()` and redemption remain unchanged.
+
+## Verification scope
+
+Full build output, JUnit XML, the remapped JAR and checksum, unchanged acceptance-test hashes, and the LightUnitEntity comparison against `8081da1` are saved under `codex_logs/t498u_stage3_close_artifacts/`; the completion record is `evidence/t498u/STAGE3_CLOSED.done`. The five light safety areas retain corridor checks, owner/authority validation, equipment/drop handling, blocked pauses, and scoped blueprint execution. Scaffold entry now follows loaded/authorized corridor validation; segmented project approach remains.
+
+These are offline tests and adapter checks. A live Minecraft server and companion services were not exercised in this closure run.

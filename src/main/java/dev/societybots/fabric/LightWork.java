@@ -161,6 +161,11 @@ public final class LightWork {
         return permittedContainer(world,p,permit)!=null;
     }
 
+    public static int count(ServerWorld world,BlockPos p,Predicate<BlockPos> permit,Predicate<ItemStack> match) {
+        var c=permittedContainer(world,p,permit);if(c==null||match==null)return 0;
+        int count=0;for(int i=0;i<c.size();i++)if(match.test(c.getStack(i).copy()))count+=c.getStack(i).getCount();return count;
+    }
+
     public static ItemStack take(ServerWorld world,BlockPos p,Predicate<BlockPos> permit,Predicate<ItemStack> match,int max) {
         if (match==null || max<1 || max>64) return ItemStack.EMPTY;
         var c=permittedContainer(world,p,permit);

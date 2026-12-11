@@ -130,6 +130,7 @@ public final class SocietyBotsMod implements ModInitializer {
       WorkAssignments.install();
       RegionalWorks.install();
       LordBusiness.install();
+      ControlledBlasts.install();
       ProfessionActions.install();
       ProfessionRoutine.install();
       ResidentSurvival.install();
