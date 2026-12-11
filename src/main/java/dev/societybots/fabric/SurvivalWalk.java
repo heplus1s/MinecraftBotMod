@@ -15,6 +15,9 @@ import net.minecraft.util.Hand;
 import net.minecraft.util.hit.*;
 import net.minecraft.util.math.*;
 import net.minecraft.world.RaycastContext;
+import net.minecraft.world.BlockView;
+import net.minecraft.util.shape.VoxelShape;
+import net.minecraft.util.shape.VoxelShapes;
 
 /** Main-thread snapshot capture and revalidated motor. The new work route never searches through WorkWalk. */
 final class SurvivalWalk {
@@ -221,10 +224,16 @@ final class SurvivalWalk {
             for(CellPos stance:interactionStances(origin,end,bot.getStandingEyeHeight())) {
                 BlockPos p=block(stance);
                 if(groundAnchor!=null && !groundStance(stance,cell(groundAnchor))) continue;
-                if(rejectedGoals.contains(stance) || !allowed(p) || !bodyClear(p) || !bodyClear(p.up())) continue;
+                if(rejectedGoals.contains(stance) || !allowed(p) || !approachClear(p) || !approachClear(p.up())) continue;
                 Vec3d eye=Vec3d.ofBottomCenter(p).add(0,bot.getStandingEyeHeight(),0);
                 var hit=world.raycast(new RaycastContext(eye,pickupBox==null?Vec3d.ofCenter(target):pickupBox.getCenter(),
-                    pickupBox==null?RaycastContext.ShapeType.OUTLINE:RaycastContext.ShapeType.COLLIDER,RaycastContext.FluidHandling.NONE,bot));
+                    pickupBox==null?RaycastContext.ShapeType.OUTLINE:RaycastContext.ShapeType.COLLIDER,RaycastContext.FluidHandling.NONE,bot) {
+                    @Override public VoxelShape getBlockShape(BlockState state,BlockView view,BlockPos at) {
+                        // Only ignore leaves occupying this stance, which its path edge must clear first.
+                        return groundAnchor!=null && pickupBox==null && (at.equals(p) || at.equals(p.up()))
+                            && clearable(at,state)?VoxelShapes.empty():super.getBlockShape(state,view,at);
+                    }
+                });
                 if(pickupBox==null ? hit.getType()!=HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)
                         : !pickupStance(p,pickupBox) || hit.getType()!=HitResult.Type.MISS) continue;
                 candidates.add(cell(p));
@@ -341,18 +350,27 @@ final class SurvivalWalk {
         List<BlockSnapshot.Surface> surfaces=(groundAnchor!=null && treeSupport(state)?List.<Box>of():state.getCollisionShape(world,p).getBoundingBoxes()).stream()
             .map(b->new BlockSnapshot.Surface(b.minX,b.maxX,b.maxY,b.minZ,b.maxZ)).toList();
         boolean pass=state.getCollisionShape(world,p).isEmpty();
-        double clear=soft(state) && IndependentAutonomy.mayHarvest(bot,p)?Math.max(1,1d/Math.max(0.0001,state.calcBlockBreakingDelta(bot,world,p))):Double.POSITIVE_INFINITY;
+        double clear=clearable(p,state)?Math.max(1,1d/Math.max(0.0001,state.calcBlockBreakingDelta(bot,world,p))):Double.POSITIVE_INFINITY;
         return new BlockSnapshot.Cell(pass,clear,surfaces,groundAnchor==null && state.isAir() && IndependentAutonomy.mayHarvest(bot,p));
     }
     private boolean allowed(BlockPos p) {
         return (groundAnchor==null || groundStance(new CellPos(p.getX(),groundAnchor.getY(),p.getZ()),cell(groundAnchor)))
             && loaded(world,p) && gate.test(p) && LandAuthority.mayTraverse(bot,p);
     }
+    private boolean approachClear(BlockPos p) {
+        return approachClearance(bodyClear(p),groundAnchor!=null && pickupBox==null,sample(p).clearance());
+    }
+    static boolean approachClearance(boolean bodyClear,boolean treeApproach,double clearance) {
+        return bodyClear || treeApproach && Double.isFinite(clearance);
+    }
+    private boolean clearable(BlockPos p,BlockState state) {
+        return allowed(p) && soft(state) && IndependentAutonomy.mayHarvest(bot,p) && world.canPlayerModifyAt(bot,p);
+    }
     private boolean bodyClear(BlockPos p) { return allowed(p) && world.getFluidState(p).isEmpty() && world.getBlockState(p).getCollisionShape(world,p).isEmpty(); }
     static boolean soft(BlockState s) { return s.isIn(BlockTags.LEAVES) && s.contains(LeavesBlock.PERSISTENT) && !s.get(LeavesBlock.PERSISTENT) || s.isOf(Blocks.GRASS) || s.isOf(Blocks.TALL_GRASS) || s.isOf(Blocks.FERN) || s.isOf(Blocks.SNOW); }
     private boolean clear(BlockPos p,SurvivalRuntime runtime,long now) {
         var state=world.getBlockState(p);
-        if(!soft(state) || !IndependentAutonomy.mayHarvest(bot,p) || !world.canPlayerModifyAt(bot,p) || !reachable(bot,p)) return false;
+        if(!clearable(p,state) || !reachable(bot,p)) return false;
         if(!p.equals(breaking)) { breaking=p;dig=0; }
         if(lastAction==now || !runtime.budget.action(bot.getUuid())) return true;
         lastAction=now;float delta=state.calcBlockBreakingDelta(bot,world,p);if(delta<=0) return false;dig+=delta;

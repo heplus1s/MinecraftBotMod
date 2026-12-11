@@ -1431,8 +1431,8 @@ public final class LiveWars {
                      || var6.equals(WarLandBridge.owner(var12, var11))
                         && LiveDiplomacy.strictlyBotLord(var4, var6)
                         && VillageSettlements.warClaimSafe(var12, var6, var11)) {
-                     if (var8 == WarLedger.Term.PLEDGE && !LiveNobility.mayLead(var4, var6)) {
-                        say(var0, "对方不是有权接受效忠的领主。");
+                     if (var8 == WarLedger.Term.PLEDGE && (!LiveNobility.mayPledge(var4,var5) || !LiveNobility.mayLead(var4, var6))) {
+                        say(var0, "宗主须有权接受效忠，国王不能作为封臣签署。");
                         return 0;
                      } else {
                         WarLedger.Terms var13 = var8 == WarLedger.Term.FIEF

@@ -390,7 +390,9 @@ public final class IndependentAutonomy {
     }
 
     private static void finishSkill(Session s, Status status, String reason, int now) {
-        boolean keepTree=s.skill==Skill.CHOP_TREE && !s.tree.isEmpty() && s.treeStand!=null
+        boolean unreachableTree=s.skill==Skill.CHOP_TREE && status==Status.BLOCKED && reason.equals("tree_walk_unreachable");
+        if(unreachableTree) blacklistTree(s,now);
+        boolean keepTree=!unreachableTree && s.skill==Skill.CHOP_TREE && !s.tree.isEmpty() && s.treeStand!=null
             && !reason.equals("player_order") && !reason.startsWith("preempted:")
             && SurvivalWalk.groundStance(SurvivalWalk.cell(s.bot.getBlockPos()),SurvivalWalk.cell(s.treeStand));
         s.scheduler.suspend(s);
@@ -914,14 +916,21 @@ public final class IndependentAutonomy {
     }
 
     private static boolean acquireGroundTree(Session s,int now) {
+        s.blacklist.clearExpired(now);
+        if(s.blacklist.flooding()) {
+            var budget=SurvivalRuntime.of(s.bot.getServer()).budget;
+            int tokens=0;while(tokens<48 && budget.scan()) tokens++;
+            s.blacklist.floodStep(p->scanSample(s,p).family(),tokens);
+            return true;
+        }
         if(!SurvivalWalk.verifiedGround(s.bot,SurvivalWalk.groundFeet(s.bot))) return false;
         var at=SurvivalWalk.cell(SurvivalWalk.groundFeet(s.bot));
         if(now>=s.groundScanUntil) { s.groundTrees.reset(at);s.groundScanUntil=now+200; }
         s.groundTrees.step(at,p->scanSample(s,p),SurvivalRuntime.of(s.bot.getServer()).budget,48);
         if(!s.groundTrees.done()) return true;
-        var tree=s.groundTrees.tree().orElse(null);
+        var tree=s.groundTrees.tree(p->s.blacklist.isBlocked(p,now)).orElse(null);
         if(tree==null) return false;
-        return prepareTree(s,tree);
+        return prepareTree(s,tree,now);
     }
     private static boolean chooseEscape(Session s,int now) {
         int radius=s.escape.radius();
@@ -938,6 +947,26 @@ public final class IndependentAutonomy {
         var at=SurvivalWalk.cell(p);s.blacklist.reportFail(at,FailureBlacklist.Reason.PATH_FAIL,now);
         var sample=scanSample(s,at);
         if(sample.kind()==TargetScanner.Kind.LOG || sample.kind()==TargetScanner.Kind.ORE) s.blacklist.beginFlood(at,sample.family(),now);
+    }
+
+    private static void blacklistTree(Session s,int now) {
+        blacklistTree(s.blacklist,s.treeRoot==null?null:SurvivalWalk.cell(s.treeRoot),
+            s.tree.keySet().stream().map(SurvivalWalk::cell).toList(),p->scanSample(s,p),now);
+        s.groundScanUntil=0;
+    }
+    static void blacklistTree(FailureBlacklist blacklist,CellPos root,Collection<CellPos> logs,
+                              java.util.function.Function<CellPos,TargetScanner.Sample> read,int now) {
+        CellPos seed=null;
+        // Seed from surviving logs if earlier successful cuts have removed the original root.
+        for(var p:logs) if(read.apply(p).kind()==TargetScanner.Kind.LOG) {
+            blacklist.reportFail(p,FailureBlacklist.Reason.PATH_FAIL,now);
+            if(seed==null) seed=p;
+        }
+        if(root!=null) {
+            blacklist.reportFail(root,FailureBlacklist.Reason.PATH_FAIL,now);
+            if(read.apply(root).kind()==TargetScanner.Kind.LOG) seed=root;
+        }
+        if(seed!=null) blacklist.beginFlood(seed,"log",now);
     }
 
     private static BlockPos foodStance(ServerPlayerEntity bot, BlockPos p) {
@@ -1427,8 +1456,9 @@ public final class IndependentAutonomy {
     }
 
     /** Admission is tied to the local soil-rooted component, never a forest-wide crown. */
-    private static boolean prepareTree(Session s, GroundTreeScanner.Tree tree) {
+    private static boolean prepareTree(Session s, GroundTreeScanner.Tree tree,int now) {
         var root=SurvivalWalk.block(tree.root());
+        if(s.blacklist.isBlocked(tree.root(),now) || tree.logs().stream().anyMatch(p->s.blacklist.isBlocked(p,now))) return false;
         if(!groundTreeTarget(root,SurvivalWalk.groundFeet(s.bot))) return false;
         if(!VillageSettlements.noForeignConstructionInBand(s.world,s.bot.getUuid(),root)) return false;
         for(var cell:tree.logs()) {
@@ -1447,8 +1477,8 @@ public final class IndependentAutonomy {
         s.treeWalkFailures.removeIf(p->SurvivalWalk.reachable(s.bot,p));
         var p=treeTarget(s.tree.keySet(),s.treeWalkFailures,at->SurvivalWalk.reachable(s.bot,at),s.bot.getBlockPos());
         if(p==null) {
-            if(s.treeWalkFailures.isEmpty()) clearTree(s); // Only out-of-ground-reach crown remains.
             boolean collected=s.skill==Skill.CHOP_TREE?s.collectedWood>0:s.harvested>0 && timber(s.bot)>=s.initialTimber+s.harvested;
+            if(collected && s.treeWalkFailures.isEmpty()) clearTree(s);
             finishSkill(s,collected?Status.SUCCESS:Status.BLOCKED,collected?"natural_tree_collected":"tree_walk_unreachable",now);
             return;
         }

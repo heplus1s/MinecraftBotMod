@@ -77,6 +77,14 @@ public final class LiveNobility {
       ServerLivingEntityEvents.AFTER_DEATH
          .register(
             (var0, var1) -> {
+               if(var0 instanceof ServerPlayerEntity deceased) {
+                  try {
+                     var ledger=book(deceased.getServer());
+                     var office=ledger.office(deceased.getUuid()).orElse(null);
+                     if(office!=null && ledger.appoint(office,null)) refreshTitleViews(deceased.getServer());
+                  } catch (RuntimeException | IOException ignored) {
+                  }
+               }
                Entity var4;
                if (var0 instanceof ServerPlayerEntity var2 && (var4 = var1.getAttacker()) instanceof ServerPlayerEntity) {
                   ServerPlayerEntity var3 = (ServerPlayerEntity)var4;
@@ -228,6 +236,18 @@ public final class LiveNobility {
       }
    }
 
+   static java.util.function.Function<UUID,NobilityLedger.Rank> fealtyRanks(MinecraftServer server) throws IOException {
+      return book(server)::rank;
+   }
+
+   static boolean mayPledge(MinecraftServer server,UUID subject) {
+      try {
+         return DiplomacyLedger.vassalRankAllows(fealtyRanks(server).apply(subject));
+      } catch (RuntimeException | IOException ignored) {
+         return false;
+      }
+   }
+
    public static boolean mayLead(MinecraftServer var0, UUID var1) {
       return rank(var0, var1) != NobilityLedger.Rank.FREE;
    }
@@ -319,11 +339,28 @@ public final class LiveNobility {
 
    private static NobilityLedger.Crown office(MinecraftServer var0, NobilityLedger var1, LiveNobility.Facts var2, UUID var3) throws IOException {
       NobilityLedger.Crown var4 = var1.office(var3).orElse(null);
-      return var4 != null && first(var0, var2, var4.king()) && officeEligible(var0, var1, var2, var4.king(), var3) ? var4 : null;
+      if(var4!=null && (!first(var0,var2,var4.king()) || !officeEligible(var0,var1,var2,var4.king(),var3))) {
+         if(var1.appoint(var4,null)) refreshTitleViews(var0);
+         return null;
+      }
+      return var4;
+   }
+
+   private static void clearInvalidOffices(MinecraftServer server,NobilityLedger ledger,Facts facts) throws IOException {
+      Set<UUID> qualified=new HashSet<>();
+      for(var crown:ledger.crowns()) if(crown.chancellor()!=null && first(server,facts,crown.king())
+            && officeEligible(server,ledger,facts,crown.king(),crown.chancellor())) qualified.add(crown.chancellor());
+      if(ledger.retainChancellors(qualified)) refreshTitleViews(server);
+   }
+
+   private static void refreshTitleViews(MinecraftServer server) {
+      for(var player:server.getPlayerManager().getPlayerList()) StaffNetwork.refreshTitles(player);
    }
 
    private static boolean officeEligible(MinecraftServer var0, NobilityLedger var1, LiveNobility.Facts var2, UUID var3, UUID var4) throws IOException {
       if (var4 != null && !var3.equals(var4)) {
+         var live=player(var0,var4);
+         if(live!=null && !live.isAlive()) return false;
          if (var2.formal.contains(var4)) {
             Employment var5 = LiveHiring.employment(var2.payroll, var4);
             if (var5.scheme() == Employment.Scheme.WAGED && var3.equals(var5.employer()) && !var2.payroll.dismissalCleanupPending(var4)) {
@@ -773,6 +810,7 @@ public final class LiveNobility {
 
          NobilityLedger var1 = book(var0);
          LiveNobility.Facts var2 = facts(var0, var1);
+         clearInvalidOffices(var0,var1,var2);
          long var3 = now(var0);
          LinkedHashMap var5 = new LinkedHashMap();
 
@@ -873,6 +911,7 @@ public final class LiveNobility {
          try {
             NobilityLedger var3 = book(var1);
             LiveNobility.Facts var4 = facts(var1, var3);
+            clearInvalidOffices(var1,var3,var4);
             long var5 = now(var1);
             boolean var7 = var0.hasPermissionLevel(2);
             NobilityLedger.Crown var8 = crown(var1, var3, var4, var2);

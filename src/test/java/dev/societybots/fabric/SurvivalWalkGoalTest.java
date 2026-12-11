@@ -70,7 +70,11 @@ class SurvivalWalkGoalTest {
         assertEquals(1,calls.stream().filter(c->c.name.equals("planningGoal")).count());
         assertTrue(calls.stream().anyMatch(c->c.name.equals("verifiedInteractionGoals")),"interaction submits the live stand and all ground alternatives");
         assertFalse(calls.stream().anyMatch(c->c.name.equals("liveFooting")),"support must be a preference passed to the selector, not a candidate admission gate");
-        for(String name:List.of("allowed","bodyClear","raycast","sample")) assertTrue(calls.stream().anyMatch(c->c.name.equals(name)),name);
+        for(String name:List.of("allowed","approachClear","raycast","sample")) assertTrue(calls.stream().anyMatch(c->c.name.equals(name)),name);
+        var approach=code.methods.stream().filter(m->m.name.equals("approachClear")).findFirst().orElseThrow();
+        var admission=Arrays.stream(approach.instructions.toArray()).filter(i->i instanceof MethodInsnNode)
+            .map(i->((MethodInsnNode)i).name).toList();
+        assertTrue(admission.containsAll(List.of("bodyClear","sample","approachClearance")),"tree clearance extends body geometry admission");
         var tick=code.methods.stream().filter(m->m.name.equals("tick")).findFirst().orElseThrow();
         var execution=Arrays.stream(tick.instructions.toArray()).filter(i->i instanceof MethodInsnNode).map(i->((MethodInsnNode)i).name).toList();
         assertTrue(execution.containsAll(List.of("liveFooting","sweptSupport","allowed","bodyClear")));

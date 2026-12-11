@@ -376,6 +376,8 @@ public final class NobilityLedger {
       }
    }
 
+   /** Coronation grants a permanent title. Vassal thresholds are checked by the court at crowning,
+    * and later vassal departures do not revoke or demote the crown. */
    public boolean coronate(NobilityLedger.Offer var1) throws IOException {
       if (var1.kind == NobilityLedger.Kind.KING && var1.equals(this.offers.get(var1.id)) && this.rank(var1.from) == NobilityLedger.Rank.LORD) {
          UUID var2 = UUID.randomUUID();
@@ -399,6 +401,14 @@ public final class NobilityLedger {
       } else {
          return false;
       }
+   }
+
+   /** Clear only the office; crown ownership and permanent rank are unchanged. */
+   public boolean retainChancellors(Set<UUID> qualified) throws IOException {
+      if(this.crowns.values().stream().noneMatch(c->c.chancellor!=null && !qualified.contains(c.chancellor))) return false;
+      this.change(copy->copy.crowns.replaceAll((seat,c)->c.chancellor!=null && !qualified.contains(c.chancellor)
+         ? new Crown(seat,c.king,null) : c));
+      return true;
    }
 
    public void recordVictory(UUID var1, NobilityLedger.Crown var2, long var3) throws IOException {

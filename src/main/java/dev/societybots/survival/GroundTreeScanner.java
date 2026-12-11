@@ -2,6 +2,7 @@ package dev.societybots.survival;
 
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import static dev.societybots.survival.TargetScanner.Kind.*;
 
 /** Bounded local admission: soil-rooted log components with a directly witnessed natural crown.
@@ -28,7 +29,11 @@ public final class GroundTreeScanner {
         roots=List.copyOf(positions);
     }
     public boolean done() { return done; }
-    public Optional<Tree> tree() { return done?trees.stream().min(Comparator.comparingDouble(t->t.root.distanceSquared(anchor))):Optional.empty(); }
+    public Optional<Tree> tree() { return tree(p->false); }
+    public Optional<Tree> tree(Predicate<CellPos> blocked) {
+        return done?trees.stream().filter(t->!blocked.test(t.root) && t.logs.stream().noneMatch(blocked))
+            .min(Comparator.comparingDouble(t->t.root.distanceSquared(anchor))):Optional.empty();
+    }
     public void step(CellPos at,Function<CellPos,TargetScanner.Sample> read,TickBudget budget,int limit) {
         if(anchor==null || Math.abs(at.y()-anchor.y())>1 || at.distanceSquared(anchor)>64) reset(at);
         int[] remaining={limit};

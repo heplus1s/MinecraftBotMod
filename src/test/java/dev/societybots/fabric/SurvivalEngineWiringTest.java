@@ -30,7 +30,10 @@ class SurvivalEngineWiringTest {
         requires("fabric/SurvivalWalk","tick","SurvivalWalk","liveFooting");
         requires("fabric/SurvivalWalk","tick","SurvivalWalk","sweptSupport");
         requires("fabric/SurvivalWalk","liveFooting","BlockSnapshot","supportedCorners");
-        requires("fabric/SurvivalWalk","clear","IndependentAutonomy","mayHarvest");
+        requires("fabric/SurvivalWalk","clear","SurvivalWalk","clearable");
+        requires("fabric/SurvivalWalk","clearable","IndependentAutonomy","mayHarvest");
+        requires("fabric/SurvivalWalk","clearable","SurvivalWalk","allowed");
+        requires("fabric/SurvivalWalk","clearable","ServerWorld","canPlayerModifyAt");
         requires("fabric/SurvivalWalk","clear","ServerPlayerInteractionManager","tryBreakBlock");
         requires("fabric/SurvivalScaffolds","pillar","LandAuthority","mayPlacePublicRemains");
         requires("fabric/SurvivalWalk","tick","ScaffoldUp","tickTree");

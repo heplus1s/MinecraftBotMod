@@ -71,9 +71,7 @@ public final class LiveDiplomacy {
                                  })
                               )) {
                                  var1.deciding.remove(var6.id());
-                                 boolean var10 = var6.action() == DiplomacyLedger.Action.TRUCE
-                                    || var6.action() == DiplomacyLedger.Action.ALLY
-                                    || var1.ledger.relationship(var6.from(), var6.to(), var2::role) == DiplomacyLedger.Relation.ALLIED;
+                                 boolean var10 = consentFallbackAccepts(var6.action());
                                  decide(var0, var1, var6, var10);
                               }
                               break;
@@ -86,6 +84,10 @@ public final class LiveDiplomacy {
             }
          );
       ServerLifecycleEvents.SERVER_STOPPING.register(WORLDS::remove);
+   }
+
+   static boolean consentFallbackAccepts(DiplomacyLedger.Action action) {
+      return action == DiplomacyLedger.Action.ALLY || action == DiplomacyLedger.Action.TRUCE;
    }
 
    private static long now(MinecraftServer var0) {
@@ -203,12 +205,12 @@ public final class LiveDiplomacy {
    }
 
    static boolean warPledge(MinecraftServer var0, WarLedger.Campaign var1, UUID var2, UUID var3) throws IOException {
-      if (LiveNobility.mayLead(var0, var3) && var1.includes(var2) && var1.includes(var3)) {
+      if (LiveNobility.mayPledge(var0, var2) && LiveNobility.mayLead(var0, var3) && var1.includes(var2) && var1.includes(var3)) {
          LiveDiplomacy.WorldDiplomacy var4 = world(var0);
          LiveDiplomacy.Snapshot var5 = snapshot(var0, var4);
          return var4.ledger.declaration(var2, var3).isEmpty()
             ? var4.ledger.liege(var2).filter(var3::equals).isPresent()
-            : var4.ledger.ceaseWarWithPledge(var1.pair().a(), var1.pair().b(), var1.id(), now(var0), var2, var3, var5::role);
+            : var4.ledger.ceaseWarWithPledge(var1.pair().a(), var1.pair().b(), var1.id(), now(var0), var2, var3, var5::role, LiveNobility.fealtyRanks(var0));
       } else {
          return false;
       }
@@ -297,8 +299,8 @@ public final class LiveDiplomacy {
 
    private static boolean mayProposePact(MinecraftServer var0, UUID var1, UUID var2, DiplomacyLedger.Action var3) {
       return switch (var3) {
-         case INVITE -> LiveNobility.mayLead(var0, var1);
-         case PLEDGE -> LiveNobility.mayLead(var0, var2);
+         case INVITE -> LiveNobility.mayLead(var0, var1) && LiveNobility.mayPledge(var0, var2);
+         case PLEDGE -> LiveNobility.mayLead(var0, var2) && LiveNobility.mayPledge(var0, var1);
          default -> true;
       };
    }
@@ -315,7 +317,7 @@ public final class LiveDiplomacy {
          }
 
          Optional var5 = var1.ledger
-            .transact(var2.to(), var2.id(), var3 ? DiplomacyLedger.Action.ACCEPT : DiplomacyLedger.Action.REJECT, now(var0), var4::role);
+            .transact(var2.to(), var2.id(), var3 ? DiplomacyLedger.Action.ACCEPT : DiplomacyLedger.Action.REJECT, now(var0), var4::role, LiveNobility.fealtyRanks(var0));
          if (var5.isEmpty()) {
             if (var3 && var2.action() == DiplomacyLedger.Action.TRUCE) {
                LiveNobility.confirmWarPeace(var0, var2.from(), var2.to());
@@ -323,7 +325,7 @@ public final class LiveDiplomacy {
 
             notifyActor(var0, var2.from(), var4.name(var2.to()) + (var3 ? "同意了" : "拒绝了") + "你的" + description(var2.action()) + "提案。");
          } else if (var3) {
-            var1.ledger.transact(var2.to(), var2.id(), DiplomacyLedger.Action.REJECT, now(var0), var4::role);
+            var1.ledger.transact(var2.to(), var2.id(), DiplomacyLedger.Action.REJECT, now(var0), var4::role, LiveNobility.fealtyRanks(var0));
          }
       } catch (RuntimeException | IOException var6) {
       }
@@ -356,7 +358,7 @@ public final class LiveDiplomacy {
                         ((DiplomacyLedger.Proposal)var9.get()).action()
                      )
                )) {
-               Optional var10 = var5.ledger.transact(var6, var2, var4, now(var3), var8::role);
+               Optional var10 = var5.ledger.transact(var6, var2, var4, now(var3), var8::role, LiveNobility.fealtyRanks(var3));
                if (var10.isPresent()) {
                   return (String)var10.orElseThrow();
                } else {
@@ -377,7 +379,7 @@ public final class LiveDiplomacy {
                   return "已处理：" + description(var4) + "。";
                }
             } else {
-               return "自由人不能收封臣；对方需要有效的领主或国王爵位。";
+               return "宗主须为有效领主或国王；国王不能向他人效忠。";
             }
          } catch (RuntimeException | IOException var11) {
             return "外交账本不可用，本次未提交。";
@@ -445,11 +447,11 @@ public final class LiveDiplomacy {
             var11 |= mask(DiplomacyLedger.Action.WAR);
          }
 
-         if (var1.vassals(var4).isEmpty() && LiveNobility.mayLead(var0, var3)) {
+         if (var1.vassals(var4).isEmpty() && mayProposePact(var0,var3,var4,DiplomacyLedger.Action.INVITE)) {
             var11 |= mask(DiplomacyLedger.Action.INVITE);
          }
 
-         if (var1.vassals(var3).isEmpty() && LiveNobility.mayLead(var0, var4)) {
+         if (var1.vassals(var3).isEmpty() && mayProposePact(var0,var3,var4,DiplomacyLedger.Action.PLEDGE)) {
             var11 |= mask(DiplomacyLedger.Action.PLEDGE);
          }
       }

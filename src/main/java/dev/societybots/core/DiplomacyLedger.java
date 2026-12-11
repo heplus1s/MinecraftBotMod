@@ -255,8 +255,14 @@ public final class DiplomacyLedger {
    }
 
    public boolean ceaseWarWithPledge(UUID var1, UUID var2, UUID var3, long var4, UUID var6, UUID var7, Function<UUID, OwnershipRules.Role> var8) throws IOException {
+      return ceaseWarWithPledge(var1,var2,var3,var4,var6,var7,var8,id->null);
+   }
+
+   public boolean ceaseWarWithPledge(UUID var1, UUID var2, UUID var3, long var4, UUID var6, UUID var7,
+                                    Function<UUID, OwnershipRules.Role> var8, Function<UUID, NobilityLedger.Rank> ranks) throws IOException {
       return var6 != null
             && var7 != null
+            && vassalRankAllows(ranks.apply(var6))
             && var8 != null
             && OwnershipRules.formalEmployer((OwnershipRules.Role)var8.apply(var6))
             && OwnershipRules.formalEmployer((OwnershipRules.Role)var8.apply(var7))
@@ -338,10 +344,16 @@ public final class DiplomacyLedger {
    }
 
    public Optional<String> transact(UUID var1, UUID var2, DiplomacyLedger.Action var3, long var4, Function<UUID, OwnershipRules.Role> var6) throws IOException {
+      return transact(var1,var2,var3,var4,var6,id->null);
+   }
+
+   /** Fealty needs current rank evidence at both proposal and acceptance. */
+   public Optional<String> transact(UUID var1, UUID var2, DiplomacyLedger.Action var3, long var4,
+                                    Function<UUID, OwnershipRules.Role> var6, Function<UUID, NobilityLedger.Rank> ranks) throws IOException {
       if (var1 != null && var2 != null && var3 != null && var4 >= 0L && OwnershipRules.formalEmployer((OwnershipRules.Role)var6.apply(var1))) {
          DiplomacyLedger var7 = new DiplomacyLedger(this);
          var7.clean(var6, var4);
-         String var8 = var7.change(var1, var2, var3, var4, var6);
+         String var8 = var7.change(var1, var2, var3, var4, var6, ranks);
          if (var8 != null) {
             return Optional.of(var8);
          } else {
@@ -353,7 +365,7 @@ public final class DiplomacyLedger {
       }
    }
 
-   private String change(UUID var1, UUID var2, DiplomacyLedger.Action var3, long var4, Function<UUID, OwnershipRules.Role> var6) {
+   private String change(UUID var1, UUID var2, DiplomacyLedger.Action var3, long var4, Function<UUID, OwnershipRules.Role> var6, Function<UUID, NobilityLedger.Rank> ranks) {
       if (var3 != DiplomacyLedger.Action.ACCEPT && var3 != DiplomacyLedger.Action.REJECT) {
          if (this.cooldown.getOrDefault(var1, 0L) > var4) {
             return "请等外交冷却结束。";
@@ -368,7 +380,7 @@ public final class DiplomacyLedger {
          } else if (!var1.equals(var2) && OwnershipRules.formalEmployer((OwnershipRules.Role)var6.apply(var2))) {
             DiplomacyLedger.Pair var10 = new DiplomacyLedger.Pair(var1, var2);
             if (dual(var3)) {
-               String var11 = this.verifyProposal(var1, var2, var3);
+               String var11 = this.verifyProposal(var1, var2, var3, ranks);
                if (var11 != null) {
                   return var11;
                }
@@ -429,7 +441,7 @@ public final class DiplomacyLedger {
          DiplomacyLedger.Proposal var7 = this.offers.get(var2);
          if (var7 != null && var7.to.equals(var1)) {
             if (var3 == DiplomacyLedger.Action.ACCEPT) {
-               String var8 = this.applyProposal(var7, var4);
+               String var8 = this.applyProposal(var7, var4, ranks);
                if (var8 != null) {
                   return var8;
                }
@@ -443,10 +455,15 @@ public final class DiplomacyLedger {
       }
    }
 
-   private String verifyProposal(UUID var1, UUID var2, DiplomacyLedger.Action var3) {
+   public static boolean vassalRankAllows(NobilityLedger.Rank rank) {
+      return rank != null && rank != NobilityLedger.Rank.KING;
+   }
+
+   private String verifyProposal(UUID var1, UUID var2, DiplomacyLedger.Action var3, Function<UUID, NobilityLedger.Rank> ranks) {
       if (var3 == DiplomacyLedger.Action.INVITE || var3 == DiplomacyLedger.Action.PLEDGE) {
          UUID var6 = var3 == DiplomacyLedger.Action.INVITE ? var2 : var1;
          UUID var5 = var3 == DiplomacyLedger.Action.INVITE ? var1 : var2;
+         if (!vassalRankAllows(ranks.apply(var6))) return "国王不能向他人效忠；需核验封臣爵位。";
          if (this.declarations.keySet().stream().anyMatch(var1x -> var1x.a.equals(var6) || var1x.b.equals(var6))) {
             return "参战主体须先结束战争再效忠。";
          } else {
@@ -464,8 +481,8 @@ public final class DiplomacyLedger {
       }
    }
 
-   private String applyProposal(DiplomacyLedger.Proposal var1, long var2) {
-      String var4 = this.verifyProposal(var1.from, var1.to, var1.action);
+   private String applyProposal(DiplomacyLedger.Proposal var1, long var2, Function<UUID, NobilityLedger.Rank> ranks) {
+      String var4 = this.verifyProposal(var1.from, var1.to, var1.action, ranks);
       if (var4 != null) {
          return var4;
       } else {
