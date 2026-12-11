@@ -39,7 +39,9 @@ class SurvivalSkillWiringTest {
     }
     @Test void survivalBrainUsesAsyncLocalTransportAndTheExistingSkillGate() throws Exception {
         requires("fabric/IndependentAutonomy","think","ready","lastSkillResult","snapshot","begin",
-                "requestSurvivalDecision","whenComplete","execute","current","getPlayer","ordinaryStamp","eligible","preempted");
+                "requestSurvivalDecision","ordinaryStamp");
+        requires("fabric/IndependentAutonomy","pollDecision","isDone","poll","current","getPlayer","ordinaryStamp","eligible","preempted");
+        requires("fabric/IndependentAutonomy","tick","pollDecision");
         requires("fabric/IndependentAutonomy","applyDecision","requestSkill");
         requires("fabric/SocietyBotsMod","requestSurvivalDecision","submit","call","content");
         requires("fabric/SocietyBotsMod","call","sendAsync","timeout","orTimeout");

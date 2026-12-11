@@ -6,7 +6,12 @@ import java.util.function.Supplier;
 
 /** Shared model, with one queued/running request per actor per lane and a common capacity limit. */
 public final class ModelLanes {
-    public enum Lane { ACTION, LANGUAGE, SURVIVAL }
+    public enum Lane { ACTION, LANGUAGE, SURVIVAL, PLANNER }
+    private static final ExecutorService PLANNERS = Executors.newFixedThreadPool(4, task -> {
+        var worker = new Thread(task, "societybots-planner");
+        worker.setDaemon(true);
+        return worker;
+    });
     private record Key(UUID actor,Lane lane) {}
     private record Job<T>(Key key,Supplier<CompletableFuture<T>> call,CompletableFuture<T> output,long deadline,
                           CompletableFuture<Void> cancellation) {}
@@ -86,9 +91,16 @@ public final class ModelLanes {
         }
         job.output().completeExceptionally(new TimeoutException("model queue deadline"));
     }
+    /** Even a blocking planner supplier can never run on the submitting server thread. */
     private <T> void launch(Job<T> job) {
+        if (job.key().lane() == Lane.PLANNER) PLANNERS.execute(() -> invoke(job));
+        else invoke(job);
+    }
+    private <T> void invoke(Job<T> job) {
         CompletableFuture<T> task;
-        try { task=System.nanoTime()-job.deadline()>=0
+        try { task=job.cancellation().isDone()
+                ?CompletableFuture.failedFuture(new CancellationException("model request cancelled"))
+                :System.nanoTime()-job.deadline()>=0
                 ?CompletableFuture.failedFuture(new TimeoutException("model queue deadline"))
                 :Objects.requireNonNull(job.call().get()); }
         catch(RuntimeException failure) { task=CompletableFuture.failedFuture(failure); }

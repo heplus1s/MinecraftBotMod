@@ -8,6 +8,10 @@ import java.io.StringReader;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CancellationException;
+import java.util.regex.Pattern;
 import dev.societybots.core.SurvivalSkills.Skill;
 import dev.societybots.core.SurvivalSkills.Status;
 
@@ -18,6 +22,8 @@ public final class SurvivalBrain {
     public static final int MODEL_INTERVAL = 100;
     public static final int FAILURE_BACKOFF = 600;
     private static final Gson JSON = new Gson();
+    private static final Pattern UNSAFE_REASON = Pattern.compile(
+            "(?is).*(?:https?[:/]|www\\.|/|\\b(?:rcon|SurvivalWalk|motor|pathfinding|dig|place|command)\\b|挖掘坐标|放置坐标).*");
 
     public record Snapshot(String currentSkill, SurvivalSkills.Result lastResult, int timber, int resources,
                            int food, int hunger, boolean starterToolsMissing, boolean rememberedShop,
@@ -60,6 +66,15 @@ public final class SurvivalBrain {
         consume(now, result);
         nextModel = now + MODEL_INTERVAL;
         return pending = new Ticket(++sequence, generation);
+    }
+
+    /** Called only by the server tick; getNow is guarded and never waits for inference. */
+    public Optional<Decision> poll(Ticket ticket, int now, CompletableFuture<Reply> future, Snapshot state) {
+        if (!future.isDone()) return Optional.empty();
+        Reply reply;
+        try { reply = future.getNow(null); }
+        catch (CompletionException | CancellationException failure) { reply = new Reply("", "request_failed"); }
+        return complete(ticket, now, reply == null ? new Reply("", "empty_reply") : reply, state);
     }
 
     public Optional<Decision> complete(Ticket ticket, int now, Reply reply, Snapshot state) {
@@ -124,7 +139,8 @@ public final class SurvivalBrain {
             }
             reader.endObject();
             if (reader.peek() != JsonToken.END_DOCUMENT || reason == null || reason.isBlank()
-                    || reason.length() > 160 || reason.chars().anyMatch(Character::isISOControl)) return Optional.empty();
+                    || reason.length() > 160 || reason.chars().anyMatch(Character::isISOControl)
+                    || UNSAFE_REASON.matcher(reason).matches()) return Optional.empty();
             String explanation = reason;
             return SurvivalSkills.find(id).map(skill -> new Choice(skill, explanation));
         } catch (IOException | IllegalStateException | IllegalArgumentException malformed) {

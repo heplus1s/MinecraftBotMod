@@ -27,5 +27,5 @@
 实机验收分两层，避免把模型超时误判成聊天投递故障：
 
 1. **先测 Ollama 本身。** 记录 `/api/version` 和 `ollama list` 的版本、模型标签及摘要；用 `/api/show` 查该模型的思考开关（旧版可能不返回元数据）。在本机 `/api/chat` 跑合成中文点名和合成规划各一条。复用适配器的 `stream: false`、`think: false`、`num_ctx: 2048` 及输出上限（聊天 80、规划 48）；规划复用其目标枚举和 JSON schema。不要用真实玩家聊天作测试输入。
-2. **冷启和预热分开记录。** 读 `message.content` 验证有可用正文或合法目标；HTTP 200 不算通过，仅有 `message.thinking` 也不算。记录 `done_reason`、端到端耗时和 `load_duration`、`prompt_eval_duration`、`eval_duration`（API 单位纳秒）。不保存推理正文。用 `ollama ps` 确认实际 CPU/GPU 分配，不从显卡型号推断速度。当前适配器 8 秒超时，需观察多次预热后的结果；只有冷启超时也要验证回退。若预热后仍超时或正文不可用，可在测试环境单独比较 [`qwen3:4b-instruct`](https://ollama.com/library/qwen3:4b-instruct)，不直接替换默认模型。
+2. **冷启和预热分开记录。** 读 `message.content` 验证有可用正文或合法目标；HTTP 200 不算通过，仅有 `message.thinking` 也不算。记录 `done_reason`、端到端耗时和 `load_duration`、`prompt_eval_duration`、`eval_duration`（API 单位纳秒）。不保存推理正文。用 `ollama ps` 确认实际 CPU/GPU 分配，不从显卡型号推断速度。当前适配器 fast 默认 6 秒、planner 默认 45 秒超时，需观察多次预热后的结果；只有冷启超时也要验证回退。若预热后仍超时或正文不可用，可在测试环境单独比较 [`qwen3:4b-instruct`](https://ollama.com/library/qwen3:4b-instruct)，不直接替换默认模型。
 3. **再测消息投递和回退。** 用同一模型在隔离服从游戏里点名：只有发起人收到简短回复或明确回退。再静止执行 `mine`、`unload`、`blocked` 三个模拟规划；拒绝不合法选择，核对所有场景都没有执行动作。若第一层成功、第二层无回复，再查登记、点名识别和会话失效，不先归因于显卡或模型。

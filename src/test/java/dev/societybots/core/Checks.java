@@ -612,7 +612,7 @@ public final class Checks {
         check(!disabled.chat() && !disabled.plan() && !disabled.publicContext(),"local model opt-in");
         var defaultOn=LocalModel.from(Map.of("SOCIETYBOTS_OLLAMA","1"));
         check(defaultOn.chat() && defaultOn.plan() && !defaultOn.publicContext()
-                && defaultOn.tag().equals("qwen3:4b") && defaultOn.port()==11434,"default is local and mention-only");
+                && defaultOn.tag().equals("qwen3:30b-a3b") && defaultOn.port()==11434,"default is local and mention-only");
         var custom=LocalModel.from(Map.of("SOCIETYBOTS_OLLAMA","1","SOCIETYBOTS_OLLAMA_MODEL","qwen2.5:3b",
                 "SOCIETYBOTS_OLLAMA_PORT","11435","SOCIETYBOTS_OLLAMA_PLAN","0","SOCIETYBOTS_OLLAMA_PUBLIC_CONTEXT","1"));
         check(custom.chat() && !custom.plan() && custom.publicContext() && custom.tag().equals("qwen2.5:3b")

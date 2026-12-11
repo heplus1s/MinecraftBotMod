@@ -41,7 +41,7 @@ naming stay in their queued packages.
 
 ## Continuous survival brain (pkg3)
 
-The formal resident asks the existing local Ollama planner for one next skill after
+The formal resident asks the local Ollama fast model for one next skill after
 SUCCESS/BLOCKED/MISSING, or after 300 idle server ticks. The snapshot contains the
 last result/reason, inventory timber/resources/food, hunger, loaded remembered shop
 availability, current home/career stage and the four latest blocks. Replies must be
@@ -49,7 +49,10 @@ exact JSON with `next_skill` from the registry and a short `reason`. All choices
 enter through `requestSkill`; live authority and skill safety checks remain decisive.
 
 The existing `SOCIETYBOTS_OLLAMA` / `SOCIETYBOTS_OLLAMA_PLAN` settings, loopback port,
-default `qwen3:4b` tag, async `/api/chat` transport and eight-second deadline apply.
+default fast `qwen3:30b-a3b` tag, 8192 context, thinking disabled and six-second deadline apply.
+The independent planner defaults to `qwen3.8:27b`, 16384 context, thinking enabled and
+a 45-second deadline; its current output is a PlanGate goal enum. See `model-adapters.md`
+for environment overrides and the shared bounded async scheduler.
 Each Bot has one pending survival request. Decisions are at least 40 ticks apart;
 model requests are at least 100 ticks apart. Unavailable/invalid model replies use
 deterministic rules immediately and back off model attempts for 600/1200/1800 ticks.
@@ -58,8 +61,8 @@ Disabled models use rules directly. Rules continue choosing skills during backof
 Accepted player orders immediately interrupt autonomous work and cancel/invalidate
 the survival request. Pending chat clarification, profession drafts, live-work model
 requests, blueprint planning and military quick orders also gate selection. Explicit
-action requests can displace queued/running survival model work. Responses are applied
-on the server thread only after checking session, entity, world, registration stamp,
+action requests can displace queued/running survival model work. The server tick polls completed futures and applies responses
+only after checking session, entity, world, registration stamp,
 life and current priority. `/botmod autonomy-why` includes `brain_source=model|rules`,
 pending state, next model tick, selected skill/reason and fallback cause; `SB_BRAIN`
 records the actual request acceptance. Offline tests cover parsing, trigger timing,
@@ -92,8 +95,8 @@ retargets retain delivered counts and tracked real drops, invalidate old callbac
 and replace the route. Accepted turns pass through `IndependentAutonomy.playerOrder`
 to interrupt survival/boot planning. A thread or model response grants no authority.
 
-Ambiguous gathering wording uses local `qwen3:4b` through the existing ACTION lane,
-loopback `/api/chat`, queue bounds and eight-second HTTP deadline when enabled.
+Ambiguous gathering wording uses the fast model through the existing ACTION lane,
+loopback `/api/chat`, queue bounds and its configured six-second HTTP deadline when enabled.
 Proposals contain only target/intent/site; strict JSON, observed-name and text-grounding
 checks reject invented fields, targets, locations, quoted commands and negations.
 Unavailable, timed-out, busy or invalid responses use the same offline rules. Newer
@@ -163,8 +166,8 @@ soldiers, personal-Bot employees, sale and redemption transitions do not accept 
 player tasks. Chinese personal-name addressing belongs to the queued naming package.
 
 Only this chat event requests an intent proposal. Enabled planning uses the existing
-local model configuration (default `qwen3:4b`), loopback `/api/chat`, ACTION lane,
-queue bounds and eight-second HTTP deadline, at most once per utterance. Disabled,
+fast model configuration (default `qwen3:30b-a3b`), loopback `/api/chat`, ACTION lane,
+queue bounds and six-second HTTP deadline, at most once per utterance. Disabled,
 busy, unreachable, timed-out and invalid responses use deterministic rules, with no
 retry. Idle and work ticks execute deterministic code and issue zero model requests.
 The exact JSON object contains only `target` (the selected live unit UUID) and `task`.

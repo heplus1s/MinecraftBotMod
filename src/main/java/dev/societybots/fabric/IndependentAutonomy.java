@@ -70,10 +70,15 @@ public final class IndependentAutonomy {
 
     private record Job(Goal goal, BlockPos target, BlockState original, SurvivalWalk route, int deadline) {}
 
+    private record PendingDecision(SurvivalBrain.Ticket ticket, SurvivalBrain.Snapshot snapshot,
+                                   dev.societybots.core.ResidentAuthority.Stamp stamp,
+                                   java.util.concurrent.CompletableFuture<SurvivalBrain.Reply> future) {}
+
     private static final class Session {
         final ServerWorld world;
         final ServerPlayerEntity bot;
         final SurvivalBrain brain;
+        PendingDecision pendingDecision;
         final TargetScanner scanner=new TargetScanner();
         final GroundTreeScanner groundTrees=new GroundTreeScanner();
         int groundScanUntil;
@@ -593,6 +598,7 @@ public final class IndependentAutonomy {
                 s = new Session(bot);
                 sessions.put(id, s);
             }
+            pollDecision(s, now);
             s.harvestDrops.expire(now);
             if (now >= s.nextHomeCheck) {
                 ResidentCamp.observe(bot);
@@ -669,21 +675,24 @@ public final class IndependentAutonomy {
             return;
         }
         var ticket = s.brain.begin(now, s.result);
+        s.pendingDecision = new PendingDecision(ticket, snapshot, SocietyBotsMod.ordinaryStamp(s.bot),
+                SocietyBotsMod.requestSurvivalDecision(s.bot.getUuid(), snapshot.json()));
+    }
+
+    private static void pollDecision(Session s, int now) {
+        var pending = s.pendingDecision;
+        if (pending == null || !pending.future().isDone()) return;
+        s.pendingDecision = null;
         var bot = s.bot;
         var server = s.world.getServer();
-        var stamp = SocietyBotsMod.ordinaryStamp(bot);
-        SocietyBotsMod.requestSurvivalDecision(bot.getUuid(), snapshot.json()).whenComplete((reply, error) ->
-            server.execute(() -> {
-                int tick = server.getTicks();
-                boolean valid = current(bot) == s && bot.getServerWorld() == s.world
-                        && server.getPlayerManager().getPlayer(bot.getUuid()) == bot && bot.isAlive()
-                        && java.util.Objects.equals(stamp, SocietyBotsMod.ordinaryStamp(bot))
-                        && AdvancedPriorities.eligible(bot) && !preempted(bot)
-                        && s.skill == null && s.job == null && s.drops == null;
-                if (!valid) s.brain.interrupt(tick);
-                s.brain.complete(ticket, tick, error == null ? reply : new SurvivalBrain.Reply("", "request_failed"),
-                        valid ? snapshot(s, tick) : snapshot).ifPresent(decision -> applyDecision(s, decision));
-            }));
+        boolean valid = current(bot) == s && bot.getServerWorld() == s.world
+                && server.getPlayerManager().getPlayer(bot.getUuid()) == bot && bot.isAlive()
+                && java.util.Objects.equals(pending.stamp(), SocietyBotsMod.ordinaryStamp(bot))
+                && AdvancedPriorities.eligible(bot) && !preempted(bot)
+                && s.skill == null && s.job == null && s.drops == null;
+        if (!valid) s.brain.interrupt(now);
+        s.brain.poll(pending.ticket(), now, pending.future(), valid ? snapshot(s, now) : pending.snapshot())
+                .ifPresent(decision -> applyDecision(s, decision));
     }
 
     private static SurvivalBrain.Snapshot snapshot(Session s, int now) {
