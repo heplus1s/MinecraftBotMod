@@ -90,6 +90,8 @@ public final class IndependentAutonomy {
         final IndependentAutonomyScout scout = new IndependentAutonomyScout();
         final Map<Item, Integer> gathered = new HashMap<>();
         final HarvestPickupLedger<Item> harvestDrops;
+        HarvestPickupLedger<Item> treeDrops;
+        int collectedWood;
         BlockPos bench;
         BlockPos furnace;
         AbstractFurnaceBlockEntity furnaceEntity;
@@ -109,6 +111,7 @@ public final class IndependentAutonomy {
         final Set<BlockPos> surveyed=new HashSet<>();
         final ArrayDeque<BlockPos> surveyQueue=new ArrayDeque<>();
         BlockPos surveyRoot;
+        BlockPos treeStand;
         BlockPos mineOrigin;
         int mineIndex;
         int mineRotation;
@@ -220,14 +223,15 @@ public final class IndependentAutonomy {
         return false;
     }
     private static String neededResource(Session s) {
-        if(s.skill!=Skill.CHOP_TREE && s.skill!=Skill.MINE_RESOURCE) { s.resourceGoal=null;return null; }
+        // Hand chopping is complete in its own right. Crafting an axe here consumes its proof
+        // of collection and lets ResourceTask.gather abandon the engaged tree for another one.
+        if(!needsToolDependency(s.skill)) { s.resourceGoal=null;return null; }
         if(s.resourceGoal!=null && resourceContext(s).count(s.resourceGoal)==0) return s.resourceGoal;
         s.resourceGoal=null;
-        if(s.skill==Skill.CHOP_TREE && count(s.bot,Items.WOODEN_AXE)+count(s.bot,Items.STONE_AXE)+count(s.bot,Items.IRON_AXE)==0
-                && timber(s.bot)>0) s.resourceGoal="wooden_axe";
         if(s.skill==Skill.MINE_RESOURCE && !woodPick(s.bot) && !stonePick(s.bot) && !ironPick(s.bot)) s.resourceGoal="wooden_pickaxe";
         return s.resourceGoal;
     }
+    static boolean needsToolDependency(Skill skill) { return skill==Skill.MINE_RESOURCE; }
     private static final class ResourceNode extends TaskNode<Session> {
         private final String item;
         private final ResourceTask resource;
@@ -270,13 +274,18 @@ public final class IndependentAutonomy {
         };
     }
     private static void workTick(Session s,int now) {
-        if(s.skill!=null && now>=s.skillDeadline) finishSkill(s,Status.BLOCKED,"skill_timeout",now);
+        if(s.skill==Skill.CHOP_TREE && chopResult(s.harvested,s.collectedWood,false)==Status.SUCCESS)
+            finishSkill(s,Status.SUCCESS,"tree_log_collected",now);
+        else if(s.skill!=null && now>=s.skillDeadline) finishSkill(s,Status.BLOCKED,"skill_timeout",now);
         else if(s.job!=null) advance(s,now);
         else if(s.drops!=null) collect(s,now);
         else if(s.skill!=null && now>=s.next) plan(s,now);
         else if(s.skill==null && !SurvivalScaffolds.debt(s.bot).isEmpty()) {
             if(!cleanupApproach(s,now)) s.scaffoldCleanup.tickTree(SurvivalScaffolds.context(s.bot));
         }
+    }
+    static Status chopResult(int harvested,int collected,boolean expired) {
+        return harvested>0 && collected>0?Status.SUCCESS:expired?Status.BLOCKED:Status.RUNNING;
     }
 
 
@@ -366,6 +375,12 @@ public final class IndependentAutonomy {
         SocietyBotsMod.cancelSurvivalDecision(s.bot.getUuid());
         s.scanner.reset(SurvivalWalk.cell(s.bot.getBlockPos()));
         s.resourceGoal=null;
+        // A fresh call can resume the same admitted tree even after its crown/root connectivity
+        // changed through our own cuts. Every remaining block still passes live harvest checks.
+        if(skill!=Skill.CHOP_TREE || s.treeStand==null || !SurvivalWalk.groundStance(SurvivalWalk.cell(s.bot.getBlockPos()),SurvivalWalk.cell(s.treeStand)))
+            clearTree(s);
+        s.treeDrops=skill==Skill.CHOP_TREE?new HarvestPickupLedger<>(s.bot.getUuid(),64,6000):null;
+        s.collectedWood=0;
         s.skill = skill;
         s.waitingForScout = false;
         s.skillDeadline = now + 12000;
@@ -376,6 +391,7 @@ public final class IndependentAutonomy {
     }
 
     private static void finishSkill(Session s, Status status, String reason, int now) {
+        boolean keepTree=s.skill==Skill.CHOP_TREE && status==Status.SUCCESS && !s.tree.isEmpty();
         s.scheduler.suspend(s);
         s.scout.observePosition(s.bot.getBlockPos(), now);
         if (s.skill != null) {
@@ -391,10 +407,14 @@ public final class IndependentAutonomy {
         if(s.saleOwner!=null) s.gathered.clear();
         s.saleOwner=null; s.saleContract=null;
         s.skill = null;
-        s.tree.clear();s.treeWalkFailures.clear();s.treeSurvey.clear();s.surveyed.clear();s.surveyQueue.clear();s.surveyRoot=null;
+        if(!keepTree) clearTree(s);
+        s.treeDrops=null;s.drops=null;
         s.stop();
         s.next = now + REST;
         s.blockReason = status == Status.SUCCESS ? "none" : reason;
+    }
+    private static void clearTree(Session s) {
+        s.tree.clear();s.treeWalkFailures.clear();s.treeSurvey.clear();s.surveyed.clear();s.surveyQueue.clear();s.surveyRoot=null;s.treeStand=null;
     }
 
     private static boolean explicitOrder(ServerPlayerEntity bot) {
@@ -437,6 +457,10 @@ public final class IndependentAutonomy {
         int now = world.getServer().getTicks();
         for (Session s : SESSIONS.getOrDefault(world.getServer(), Map.of()).values()) {
             if (s.world != world) continue;
+            if(s.treeDrops!=null) {
+                var wood=s.treeDrops.pickup(player.getUuid(),item.getUuid(),before,remaining,now);
+                if(wood!=null && s.bot==player) s.collectedWood+=wood.count();
+            }
             var credit = s.harvestDrops.pickup(player.getUuid(), item.getUuid(), before, remaining, now);
             if (credit != null && s.bot == player && sellable(credit.item())) {
                 s.gathered.merge(credit.item(), credit.count(), Integer::sum);
@@ -446,10 +470,19 @@ public final class IndependentAutonomy {
     }
 
     public static void mergedDrops(ItemEntity target, ItemEntity source, int moved, int sourceRemaining) {
-        if (!(target.getWorld() instanceof ServerWorld world) || !sellable(target.getStack().getItem())) return;
+        if (!(target.getWorld() instanceof ServerWorld world)) return;
         int now = world.getServer().getTicks();
         for (Session s : SESSIONS.getOrDefault(world.getServer(), Map.of()).values()) {
-            if (s.world == world) s.harvestDrops.merge(target.getUuid(), source.getUuid(), moved, sourceRemaining, now);
+            if (s.world != world) continue;
+            s.harvestDrops.merge(target.getUuid(), source.getUuid(), moved, sourceRemaining, now);
+            if(s.treeDrops!=null) s.treeDrops.merge(target.getUuid(),source.getUuid(),moved,sourceRemaining,now);
+            // The source UUID can disappear or grow into an older stack; keep following the real
+            // vanilla merge target instead of treating disappearance as proof of our pickup.
+            if(s.drops!=null && moved>0 && s.drops.items().containsKey(source.getUuid())) {
+                s.drops.items().put(target.getUuid(),target.getStack().copy());
+                if(sourceRemaining<=0) s.drops.items().remove(source.getUuid());
+                else s.drops.items().put(source.getUuid(),source.getStack().copy());
+            }
         }
     }
 
@@ -693,12 +726,14 @@ public final class IndependentAutonomy {
             finishSkill(s,Status.MISSING,"inventory_space",now);
             return;
         }
+        if(s.skill==Skill.CHOP_TREE && s.harvested>0) {
+            finishSkill(s,chopResult(s.harvested,s.collectedWood,true),s.collectedWood>0?"tree_log_collected":"tree_drops_missing",now);
+            return;
+        }
         if (!s.tree.isEmpty()) { continueTree(s, now); return; }
         switch (s.skill) {
             case CHOP_TREE -> {
-                if (s.harvested > 0) finishSkill(s, timber(s.bot) >= s.initialTimber+s.harvested ? Status.SUCCESS : Status.BLOCKED,
-                        timber(s.bot) >= s.initialTimber+s.harvested ? "tree_logs_collected" : "tree_drops_missing", now);
-                else if (!chooseResource(s, now, anchor, Goal.WOOD)) finishSkill(s, Status.MISSING, "natural_tree", now);
+                if (!chooseResource(s, now, anchor, Goal.WOOD)) finishSkill(s, Status.MISSING, "natural_tree", now);
             }
             case MINE_RESOURCE -> {
                 if (s.harvested > 0) finishSkill(s, resourceStock(s.bot)>s.initialResources ? Status.SUCCESS : Status.BLOCKED,
@@ -820,6 +855,7 @@ public final class IndependentAutonomy {
             var state=s.world.getBlockState(p);
             if(goal!=Goal.WOOD && goal!=Goal.FOOD && (!matches(s.world,p,state,goal) || tool(s.bot,state)<0 || !safeExcavation(s,p))) continue;
             // Cheap approach check before submitting A*: a loaded, permitted body stance with support.
+            if(goal==Goal.WOOD && !groundTreeTarget(p,s.bot.getBlockPos())) { s.scanner.consumed(candidate.pos());continue; }
             if(!cheapApproach(s,p)) { s.scanner.consumed(candidate.pos());continue; }
             boolean close=SurvivalWalk.reachable(s.bot,p);
             if(goal==Goal.WOOD) {
@@ -834,14 +870,22 @@ public final class IndependentAutonomy {
         return !s.scanner.done();
     }
     private static boolean cheapApproach(Session s,BlockPos p) {
-        if(SurvivalWalk.reachable(s.bot,p)) return true;
+        boolean wood=s.world.getBlockState(p).isIn(BlockTags.LOGS);
+        if(!wood && SurvivalWalk.reachable(s.bot,p)) return true;
         for(var at:SurvivalWalk.interactionStances(SurvivalWalk.cell(p),SurvivalWalk.cell(p),s.bot.getStandingEyeHeight())) {
             var stance=SurvivalWalk.block(at);
+            if(!SurvivalWalk.loaded(s.world,stance) || !SurvivalWalk.loaded(s.world,stance.down())) continue;
+            if(wood && (!SurvivalWalk.groundStance(at,SurvivalWalk.cell(s.bot.getBlockPos()))
+                    || SurvivalWalk.treeSupport(s.world.getBlockState(stance.down())))) continue;
             if(SurvivalWalk.loaded(s.world,stance) && safeWalk(s.bot,stance)
                     && safeWalk(s.bot,stance.up())
                     && WalkTerrain.standable(s.world,stance)) return true;
         }
         return false;
+    }
+    static boolean groundTreeTarget(BlockPos p,BlockPos feet) {
+        long dx=p.getX()-feet.getX(),dz=p.getZ()-feet.getZ();
+        return dx*dx+dz*dz<=64 && p.getY()>=feet.getY()-1 && p.getY()<=feet.getY()+4;
     }
     private static boolean chooseEscape(Session s,int now) {
         int radius=s.escape.radius();
@@ -981,6 +1025,11 @@ public final class IndependentAutonomy {
             }
             s.job = new Job(job.goal(), job.target(), job.original(), null, job.deadline());
         }
+        if(job.goal()==Goal.WOOD && (s.treeStand==null || !SurvivalWalk.groundStance(SurvivalWalk.cell(s.bot.getBlockPos()),SurvivalWalk.cell(s.treeStand))
+                || !s.bot.isOnGround() || !WalkTerrain.standable(s.world,s.bot.getBlockPos())
+                || SurvivalWalk.treeSupport(s.world.getBlockState(s.bot.getBlockPos().down())))) {
+            treeWalkFailed(s,job,"tree_ground_stance_lost",now);return;
+        }
         if (job.goal() == Goal.FOOD) {
             if (ownedOrUntouched(s.bot, job.target()) && ResidentSurvival.forageRange(s.bot, job.target())) {
                 // ResidentSurvival performs/collects the actual berry harvest on its own cadence.
@@ -1022,6 +1071,8 @@ public final class IndependentAutonomy {
             for (ItemEntity item : s.world.getEntitiesByClass(ItemEntity.class, box, e -> !e.isRemoved() && !before.contains(e.getUuid()))) {
                 if (drops.size() >= 8) break;
                 drops.put(item.getUuid(), item.getStack().copy());
+                if(job.goal()==Goal.WOOD && s.treeDrops!=null)
+                    s.treeDrops.track(item.getUuid(),item.getStack().getItem(),item.getStack().getCount(),now);
                 if (sellable(item.getStack().getItem())) {
                     s.harvestDrops.track(item.getUuid(), item.getStack().getItem(), item.getStack().getCount(), now);
                 }
@@ -1045,13 +1096,13 @@ public final class IndependentAutonomy {
         Drops drops = s.drops;
         boolean expired = now >= drops.until();
         if (s.pickupWalk != null) {
-            if (s.pickupWalk.tick() == SurvivalWalk.Result.MOVING) return;
+            if (!expired && s.pickupWalk.tick() == SurvivalWalk.Result.MOVING) return;
             s.pickupWalk.stop(); s.pickupWalk = null;
         }
-        if (!expired) drops.items().entrySet().removeIf(entry -> {
+        drops.items().entrySet().removeIf(entry -> {
             if (!(s.world.getEntity(entry.getKey()) instanceof ItemEntity item) || item.isRemoved()) return true;
             ItemStack expected = entry.getValue();
-            if (item.getStack().getCount() > expected.getCount() || !ItemStack.canCombine(item.getStack(), expected)) return true;
+            if (!ItemStack.canCombine(item.getStack(), expected)) return true;
             entry.setValue(item.getStack().copy());
             if (!safeWalk(s.bot, item.getBlockPos()) || !s.bot.getBoundingBox().expand(1.5).intersects(item.getBoundingBox())) return false;
             if (item.cannotPickup() || !SurvivalWalk.loadedBetween(s.world, s.bot.getBlockPos(), item.getBlockPos())) return false;
@@ -1064,12 +1115,16 @@ public final class IndependentAutonomy {
         });
         if (expired || drops.items().isEmpty()) {
             s.drops = null;
-            if (expired && !drops.items().isEmpty()) finishSkill(s, Status.BLOCKED, "drops_not_collected", now);
+            if (expired && !drops.items().isEmpty()) finishSkill(s,
+                s.skill==Skill.CHOP_TREE?chopResult(s.harvested,s.collectedWood,true):Status.BLOCKED,
+                s.skill==Skill.CHOP_TREE && s.collectedWood>0?"tree_log_collected":"drops_not_collected", now);
         } else {
             for (var id : drops.items().keySet()) {
                 if (!(s.world.getEntity(id) instanceof ItemEntity item) || item.cannotPickup()
-                        || s.bot.getBoundingBox().expand(1).intersects(item.getBoundingBox())) continue;
-                s.pickupWalk = SurvivalWalk.toPoint(s.bot,item.getBlockPos()).map(r -> r.restrict(p -> safeWalk(s.bot,p))).orElse(null);
+                        || !SurvivalWalk.loaded(s.world,item.getBlockPos())) continue;
+                s.pickupWalk = (s.skill==Skill.CHOP_TREE && s.treeStand!=null
+                    ?SurvivalWalk.toGroundPickup(s.bot,item.getBoundingBox(),s.treeStand):SurvivalWalk.toPoint(s.bot,item.getBlockPos()))
+                    .map(r -> r.restrict(p -> safeWalk(s.bot,p))).orElse(null);
                 if (s.pickupWalk != null) break;
             }
         }
@@ -1351,6 +1406,7 @@ public final class IndependentAutonomy {
         if(!s.surveyQueue.isEmpty()) return true;
         // The survey admits the tree; continueTree creates and owns each live approach.
         s.treeWalkFailures.clear();
+        s.treeStand=s.bot.getBlockPos().toImmutable();
         s.treeSurvey.keySet().stream().sorted(Comparator.<BlockPos>comparingInt(BlockPos::getY).reversed())
             .forEach(p->s.tree.put(p,s.treeSurvey.get(p)));
         s.surveyRoot=null;return !s.tree.isEmpty();
@@ -1360,7 +1416,7 @@ public final class IndependentAutonomy {
         var p=treeTarget(s.tree.keySet(),s.treeWalkFailures,at->SurvivalWalk.reachable(s.bot,at),s.bot.getBlockPos());
         if(p==null) {
             if(s.harvested==0) { blacklist(s,s.tree.keySet().iterator().next(),now);s.escape.failed(now); }
-            boolean collected=s.harvested>0 && timber(s.bot)>=s.initialTimber+s.harvested;
+            boolean collected=s.skill==Skill.CHOP_TREE?s.collectedWood>0:s.harvested>0 && timber(s.bot)>=s.initialTimber+s.harvested;
             finishSkill(s,collected?Status.SUCCESS:Status.BLOCKED,collected?"natural_tree_collected":"tree_walk_unreachable",now);
             return;
         }
@@ -1369,9 +1425,9 @@ public final class IndependentAutonomy {
                 || !s.world.getBlockState(p).equals(original)) {
             finishSkill(s,Status.BLOCKED,"tree_changed_or_protected",now); return;
         }
-        var route = SurvivalWalk.reachable(s.bot,p) ? null
-                : SurvivalWalk.toInteraction(s.bot,p).map(r -> r.restrict(at -> safeWalk(s.bot,at))).orElse(null);
-        if (!SurvivalWalk.reachable(s.bot,p) && route == null) {
+        var route = SurvivalWalk.toInteraction(s.bot,p)
+            .map(r -> r.grounded(s.treeStand).restrict(at -> safeWalk(s.bot,at))).orElse(null);
+        if (route == null) {
             treeWalkFailed(s,new Job(Goal.WOOD,p,original,null,now+1600),"tree_route_unavailable",now);return;
         }
         s.job = new Job(Goal.WOOD,p,original,route,now+1600);
@@ -1382,10 +1438,11 @@ public final class IndependentAutonomy {
         for(BlockPos p:logs) {
             if(failed.contains(p)) continue;
             boolean close=reachable.test(p);
-            // Defer crowns above a ground cut's eye reach. Other surveyed trunk logs keep their attempts.
+            // Cut the reachable trunk from below so its drops fall to ground rather than resting
+            // on the uncut column. Retained admission lets the next skill resume after removing the root.
             if(!close && p.getY()>feet.getY()+4) continue;
             if(best==null || close && !bestReachable || close==bestReachable &&
-                    (p.getY()!=best.getY() ? (close?p.getY()>best.getY():p.getY()<best.getY())
+                    (p.getY()!=best.getY() ? p.getY()<best.getY()
                         : p.getSquaredDistance(feet)<best.getSquaredDistance(feet))) {
                 best=p;bestReachable=close;
             }

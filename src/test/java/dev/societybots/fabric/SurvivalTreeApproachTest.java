@@ -62,7 +62,7 @@ class SurvivalTreeApproachTest {
             var next=IndependentAutonomy.treeTarget(logs,failed,p->p.getY()<=73,feet);
             assertNotNull(next);assertTrue(next.getY()<=73);cut.add(next);logs.remove(next);
         }
-        assertEquals(List.of(73,72,71),cut.stream().map(BlockPos::getY).toList());
+        assertEquals(List.of(71,72,73),cut.stream().map(BlockPos::getY).toList());
         assertTrue(logs.stream().anyMatch(p->p.getY()==77),"unreachable crowns remain surveyed for later work");
     }
 

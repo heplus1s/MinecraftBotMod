@@ -15,10 +15,14 @@ public final class BlockSnapshot {
         public double clearance() { return passable?0:clearTicks; }
     }
     private final Map<CellPos,Cell> cells;
-    public BlockSnapshot(Map<CellPos,Cell> cells) { this.cells=Map.copyOf(cells); }
+    private final int minStandY,maxStandY;
+    public BlockSnapshot(Map<CellPos,Cell> cells) { this(cells,Integer.MIN_VALUE,Integer.MAX_VALUE); }
+    public BlockSnapshot(Map<CellPos,Cell> cells,int minStandY,int maxStandY) {
+        this.cells=Map.copyOf(cells);this.minStandY=minStandY;this.maxStandY=maxStandY;
+    }
     public Cell cell(CellPos p) { return cells.getOrDefault(p,Cell.DENIED); }
     public boolean contains(CellPos p) { return cells.containsKey(p); }
-    public boolean stand(CellPos p) { return footing(p.x()+0.5,p.y(),p.z()+0.5); }
+    public boolean stand(CellPos p) { return p.y()>=minStandY && p.y()<=maxStandY && footing(p.x()+0.5,p.y(),p.z()+0.5); }
     public boolean footing(double x,double y,double z) {
         return supportedCorners(x,z,(cx,cz)->{
             int bx=(int)Math.floor(cx),by=(int)Math.floor(y-0.001),bz=(int)Math.floor(cz);

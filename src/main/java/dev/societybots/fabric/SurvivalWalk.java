@@ -24,6 +24,9 @@ final class SurvivalWalk {
     private final CarpetMotion motion;
     private final BlockPos target;
     private final boolean interaction;
+    private BlockPos groundAnchor;
+    private Box pickupBox;
+    private boolean groundVerified;
     private final ProgressWatch progress=new ProgressWatch();
     private Predicate<BlockPos> gate=p->true;
     private final Map<CellPos,BlockSnapshot.Cell> capture=new HashMap<>();
@@ -58,11 +61,15 @@ final class SurvivalWalk {
     static Optional<SurvivalWalk> toExactPoint(ServerPlayerEntity bot,BlockPos p) { return open(bot,p,false); }
     static Optional<SurvivalWalk> toPoint(ServerPlayerEntity bot,BlockPos p) { return open(bot,p,false); }
     static Optional<SurvivalWalk> toInteraction(ServerPlayerEntity bot,BlockPos p) { return open(bot,p,true); }
+    static Optional<SurvivalWalk> toGroundPickup(ServerPlayerEntity bot,Box item,BlockPos anchor) {
+        return open(bot,BlockPos.ofFloored(item.getCenter()),true).map(r->{r.pickupBox=item;return r.grounded(anchor);});
+    }
     private static Optional<SurvivalWalk> open(ServerPlayerEntity bot,BlockPos p,boolean interaction) {
         if(!loaded(bot.getServerWorld(),p)) return Optional.empty();
         return CarpetMotion.open(bot).map(m->new SurvivalWalk(bot,p,interaction,m));
     }
     SurvivalWalk restrict(Predicate<BlockPos> allowed) { gate=allowed;return this; }
+    SurvivalWalk grounded(BlockPos anchor) { groundAnchor=anchor.toImmutable();return this; }
     boolean prepareScout() { return loaded(world,target) && gate.test(target); }
     BlockPos destination() { return target; }
     String blockReason() { return blockReason; }
@@ -70,6 +77,11 @@ final class SurvivalWalk {
     void pause() { motion.stop();if(pausedAt<0) pausedAt=bot.getServer().getTicks(); }
     void resume() { if(pausedAt>=0) { deadline+=bot.getServer().getTicks()-pausedAt;pausedAt=-1; } progress.resume(bot.getServer().getTicks(),bot.getX(),bot.getY(),bot.getZ());stopped=false; }
     private boolean arrived() {
+        if(groundAnchor!=null && (!groundVerified || !groundStance(cell(bot.getBlockPos()),cell(groundAnchor))
+                || !currentFooting() || treeSupport(world.getBlockState(bot.getBlockPos().down())))) return false;
+        if(pickupBox!=null) return bot.getBoundingBox().expand(1.5).intersects(pickupBox)
+            && world.raycast(new RaycastContext(bot.getEyePos(),pickupBox.getCenter(),RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,bot)).getType()==HitResult.Type.MISS;
         return interaction?reachable(bot,target):bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(target))<0.12 && liveFooting(bot.getX(),bot.getY(),bot.getZ());
     }
     Result tick() {
@@ -88,13 +100,15 @@ final class SurvivalWalk {
                 plan=future.getNow(null);future=null;step=0;
                 if(plan!=null && plan.status()==PathGateway.Status.BUDGET_EXHAUSTED && plan.steps().isEmpty()) {
                     // Queue/token backpressure is not evidence that a resource is unreachable.
-                    future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),goals,runtime.budget);
+                    future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,pillars()),goals,runtime.budget);
                     plan=null;progress.resume(now,bot.getX(),bot.getY(),bot.getZ());return Result.MOVING;
                 }
                 snapshot=null;
                 if(plan==null) return retry("path_missing",now,false);
-                if(plan.status()==PathGateway.Status.FOUND)
+                if(plan.status()==PathGateway.Status.FOUND) {
                     goal=plan.steps().isEmpty()?origin:plan.steps().get(plan.steps().size()-1).to();
+                    groundVerified=true;
+                }
                 if(plan.steps().isEmpty()) {
                     if(needsCentering(plan,origin,goal)) centering=true;
                     else return retry("path_no_route",now,!localInteraction(origin,cell(target),interaction));
@@ -104,6 +118,7 @@ final class SurvivalWalk {
                 return Result.MOVING;
             }
         }
+        if(arrived()) { motion.stop();return Result.REACHED; }
         if(!centering && step>=plan.steps().size()) { plan=null;capture.clear();captureIndex=0;return Result.MOVING; }
         // Transient current support must not prevent snapshot capture or async submission.
         // Revalidate it once a plan step is ready to execute, before any motor or clearing action.
@@ -193,11 +208,12 @@ final class SurvivalWalk {
         }
         if(captureIndex==VOLUME) {
             if(cell(bot.getBlockPos()).distanceSquared(origin)>4) { captureIndex=0;return; }
-            snapshot=new BlockSnapshot(capture);
-            future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),goals,runtime.budget);
+            snapshot=groundAnchor==null?new BlockSnapshot(capture):new BlockSnapshot(capture,groundAnchor.getY()-1,groundAnchor.getY()+1);
+            future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,pillars()),goals,runtime.budget);
             capture.clear();captureIndex=0;
         }
     }
+    private int pillars() { return groundAnchor==null?SurvivalScaffolds.materialCount(bot):0; }
     private CellPos segmentGoal() {
         CellPos end=cell(target);
         if(localInteraction(origin,end,interaction)) {
@@ -205,10 +221,13 @@ final class SurvivalWalk {
             List<CellPos> candidates=new ArrayList<>();
             for(CellPos stance:interactionStances(origin,end,bot.getStandingEyeHeight())) {
                 BlockPos p=block(stance);
+                if(groundAnchor!=null && !groundStance(stance,cell(groundAnchor))) continue;
                 if(rejectedGoals.contains(stance) || !allowed(p) || !bodyClear(p) || !bodyClear(p.up())) continue;
                 Vec3d eye=Vec3d.ofBottomCenter(p).add(0,bot.getStandingEyeHeight(),0);
-                var hit=world.raycast(new RaycastContext(eye,Vec3d.ofCenter(target),RaycastContext.ShapeType.OUTLINE,RaycastContext.FluidHandling.NONE,bot));
-                if(hit.getType()!=HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)) continue;
+                var hit=world.raycast(new RaycastContext(eye,pickupBox==null?Vec3d.ofCenter(target):pickupBox.getCenter(),
+                    pickupBox==null?RaycastContext.ShapeType.OUTLINE:RaycastContext.ShapeType.COLLIDER,RaycastContext.FluidHandling.NONE,bot));
+                if(pickupBox==null ? hit.getType()!=HitResult.Type.BLOCK || !hit.getBlockPos().equals(target)
+                        : !pickupStance(p,pickupBox) || hit.getType()!=HitResult.Type.MISS) continue;
                 candidates.add(cell(p));
             }
             candidates.sort(Comparator.comparingDouble(p->p.distanceSquared(origin)));
@@ -218,14 +237,23 @@ final class SurvivalWalk {
         List<CellPos> candidates=new ArrayList<>();
         for(CellPos p:segmentStances(origin,end)) {
             var b=block(p);
+            if(groundAnchor!=null && !groundStance(p,cell(groundAnchor))) continue;
             if(!rejectedGoals.contains(p) && allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance())) candidates.add(p);
         }
         CellPos best=planningGoal(candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
         if(best!=null) { goals=candidates.stream().filter(p->p.y()==best.y()).toList();return best; }
         // Vertical crowns use a bounded pillar segment, with explicit temporary debt.
-        if(end.x()==origin.x() && end.z()==origin.z() && end.y()>origin.y() && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
+        if(groundAnchor==null && end.x()==origin.x() && end.z()==origin.z() && end.y()>origin.y() && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
         return null;
     }
+    static boolean groundStance(CellPos p,CellPos anchor) {
+        long dx=p.x()-anchor.x(),dz=p.z()-anchor.z();
+        return Math.abs(p.y()-anchor.y())<=1 && dx*dx+dz*dz<=64;
+    }
+    static boolean pickupStance(BlockPos p,Box item) {
+        return new Box(p.getX()+.2,p.getY(),p.getZ()+.2,p.getX()+.8,p.getY()+1.8,p.getZ()+.8).expand(1.5).intersects(item);
+    }
+    static boolean treeSupport(BlockState state) { return state.isIn(BlockTags.LEAVES) || state.isIn(BlockTags.LOGS); }
     static CellPos planningGoal(List<CellPos> candidates,Predicate<CellPos> supported) {
         for(CellPos p:candidates) if(supported.test(p)) return p;
         // Geometry/authority already passed. Let A* validate snapshot support before the motor rechecks it live.
@@ -274,13 +302,16 @@ final class SurvivalWalk {
         if(!allowed(p)) return BlockSnapshot.Cell.DENIED;
         var state=world.getBlockState(p);
         if(!world.getFluidState(p).isEmpty() || state.isOf(Blocks.MAGMA_BLOCK) || state.isOf(Blocks.CACTUS) || state.isOf(Blocks.FIRE) || state.isOf(Blocks.CAMPFIRE)) return BlockSnapshot.Cell.DENIED;
-        List<BlockSnapshot.Surface> surfaces=state.getCollisionShape(world,p).getBoundingBoxes().stream()
+        List<BlockSnapshot.Surface> surfaces=(groundAnchor!=null && treeSupport(state)?List.<Box>of():state.getCollisionShape(world,p).getBoundingBoxes()).stream()
             .map(b->new BlockSnapshot.Surface(b.minX,b.maxX,b.maxY,b.minZ,b.maxZ)).toList();
         boolean pass=state.getCollisionShape(world,p).isEmpty();
         double clear=soft(state) && IndependentAutonomy.mayHarvest(bot,p)?Math.max(1,1d/Math.max(0.0001,state.calcBlockBreakingDelta(bot,world,p))):Double.POSITIVE_INFINITY;
-        return new BlockSnapshot.Cell(pass,clear,surfaces,state.isAir() && IndependentAutonomy.mayHarvest(bot,p));
+        return new BlockSnapshot.Cell(pass,clear,surfaces,groundAnchor==null && state.isAir() && IndependentAutonomy.mayHarvest(bot,p));
     }
-    private boolean allowed(BlockPos p) { return loaded(world,p) && gate.test(p) && LandAuthority.mayTraverse(bot,p); }
+    private boolean allowed(BlockPos p) {
+        return (groundAnchor==null || groundStance(new CellPos(p.getX(),groundAnchor.getY(),p.getZ()),cell(groundAnchor)))
+            && loaded(world,p) && gate.test(p) && LandAuthority.mayTraverse(bot,p);
+    }
     private boolean bodyClear(BlockPos p) { return allowed(p) && world.getFluidState(p).isEmpty() && world.getBlockState(p).getCollisionShape(world,p).isEmpty(); }
     static boolean soft(BlockState s) { return s.isIn(BlockTags.LEAVES) && s.contains(LeavesBlock.PERSISTENT) && !s.get(LeavesBlock.PERSISTENT) || s.isOf(Blocks.GRASS) || s.isOf(Blocks.TALL_GRASS) || s.isOf(Blocks.FERN) || s.isOf(Blocks.SNOW); }
     private boolean clear(BlockPos p,SurvivalRuntime runtime,long now) {
@@ -299,7 +330,7 @@ final class SurvivalWalk {
     private List<Box> supportSurfaces(BlockPos p) {
         if(!allowed(p) || !world.getFluidState(p).isEmpty()) return List.of();
         var state=world.getBlockState(p);
-        if(state.getBlock() instanceof FallingBlock || state.isOf(Blocks.MAGMA_BLOCK)) return List.of();
+        if(state.getBlock() instanceof FallingBlock || state.isOf(Blocks.MAGMA_BLOCK) || groundAnchor!=null && treeSupport(state)) return List.of();
         return state.getCollisionShape(world,p).getBoundingBoxes();
     }
     static boolean liveFooting(double x,double y,double z,Function<BlockPos,List<Box>> surfaces) {

@@ -87,6 +87,27 @@ class SurvivalEngineWiringTest {
         requires("fabric/IndependentAutonomy","cheapApproach","SurvivalWalk","interactionStances");
         requires("fabric/IndependentAutonomy","chooseScout","IndependentAutonomy","groundResourceScout");
     }
+    @Test void strictChopUsesReceiptsBeforePlanningAndKeepsGroundLimitsThroughPickup() throws Exception {
+        var autonomy=code("fabric/IndependentAutonomy");
+        var tick=calls(autonomy,"workTick");
+        int receipt=-1,plan=-1,advance=-1;
+        for(int i=0;i<tick.size();i++) {
+            if(tick.get(i).name.equals("chopResult")) receipt=i;
+            if(tick.get(i).name.equals("plan")) plan=i;
+            if(tick.get(i).name.equals("advance")) advance=i;
+        }
+        assertTrue(receipt>=0 && receipt<plan && receipt<advance,"confirmed pickup must finish before another route or cut");
+        requires("fabric/IndependentAutonomy","neededResource","IndependentAutonomy","needsToolDependency");
+        requires("fabric/IndependentAutonomy","advance","HarvestPickupLedger","track");
+        requires("fabric/IndependentAutonomy","pickedUp","HarvestPickupLedger","pickup");
+        requires("fabric/IndependentAutonomy","mergedDrops","HarvestPickupLedger","merge");
+        requires("fabric/IndependentAutonomy","continueTree","SurvivalWalk","grounded");
+        requires("fabric/IndependentAutonomy","collect","SurvivalWalk","toGroundPickup");
+        requires("fabric/SurvivalWalk","capture","SurvivalWalk","pillars");
+        requires("fabric/SurvivalWalk","supportSurfaces","SurvivalWalk","treeSupport");
+        assertTrue(calls(code("fabric/SurvivalWalk"),"capture").stream()
+            .anyMatch(c->c.owner.endsWith("/BlockSnapshot") && c.name.equals("<init>") && c.desc.equals("(Ljava/util/Map;II)V")));
+    }
     @Test void distantTreeAndResourceJobsTickTheirRouteBeforeHarvestReachCheck() throws Exception {
         for(String method:List.of("chooseResource","continueTree")) {
             requires("fabric/IndependentAutonomy",method,"SurvivalWalk","toInteraction");
