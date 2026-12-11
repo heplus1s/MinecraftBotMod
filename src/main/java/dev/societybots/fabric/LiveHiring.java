@@ -480,11 +480,9 @@ final class LiveHiring {
    }
 
    static boolean human(ServerPlayerEntity var0) {
-      return var0 != null
-         && var0.isAlive()
-         && !ResidentActors.fake(var0)
-         && var0.getServer() != null
-         && var0.getServer().getPlayerManager().getPlayer(var0.getUuid()) == var0;
+      if (var0 == null || var0.getServer() == null) return false;
+      var canonical = var0.getServer().getPlayerManager().getPlayer(var0.getUuid());
+      return canonical != null && canonical.isAlive() && !ResidentActors.fake(canonical);
    }
 
    private static void say(ServerPlayerEntity var0, String var1) {
