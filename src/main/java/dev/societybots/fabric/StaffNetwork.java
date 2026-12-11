@@ -791,7 +791,7 @@ final class StaffNetwork {
       }
    }
 
-   private static Class<?> bankType() {
+   static Class<?> bankType() {
       if (!FabricLoader.getInstance().isModLoaded("bankmod")) {
          return null;
       } else {
@@ -806,7 +806,7 @@ final class StaffNetwork {
       }
    }
 
-   private static String balance(ServerPlayerEntity var0, Class<?> var1) {
+   static String balance(ServerPlayerEntity var0, Class<?> var1) {
       if (var1 == null) {
          return "";
       } else {
@@ -828,33 +828,35 @@ final class StaffNetwork {
    }
 
    private static boolean fundFamily(ServerPlayerEntity var0, UUID var1, int var2) {
-      Class var3 = bankType();
-      if (var3 == null) {
+      try {
+         Object result = fundFamilyResult(var0, var1, var2);
+         return result != null && Boolean.TRUE.equals(result.getClass().getMethod("success").invoke(result));
+      } catch (RuntimeException | LinkageError | ReflectiveOperationException unavailable) {
          return false;
-      } else {
-         try {
-            Method var4 = var3.getMethod("fund", ServerPlayerEntity.class, String.class, String.class, UUID.class, BigInteger.class, UUID.class);
-            Object var5 = var4.invoke(null, var0, "societybots", "household", var0.getUuid(), BigInteger.valueOf(var2), var1);
-            return var5 != null && Boolean.TRUE.equals(var5.getClass().getMethod("success").invoke(var5));
-         } catch (RuntimeException | LinkageError | ReflectiveOperationException var6) {
-            return false;
-         }
       }
    }
 
    private static boolean openFamily(ServerPlayerEntity var0) {
-      Class var1 = bankType();
-      if (var1 == null) {
+      try {
+         Object result = openFamilyResult(var0);
+         return result != null && Boolean.TRUE.equals(result.getClass().getMethod("success").invoke(result));
+      } catch (RuntimeException | LinkageError | ReflectiveOperationException unavailable) {
          return false;
-      } else {
-         try {
-            Method var2 = var1.getMethod("open", ServerPlayerEntity.class, String.class, String.class, UUID.class);
-            Object var3 = var2.invoke(null, var0, "societybots", "household", var0.getUuid());
-            return var3 != null && Boolean.TRUE.equals(var3.getClass().getMethod("success").invoke(var3));
-         } catch (RuntimeException | LinkageError | ReflectiveOperationException var4) {
-            return false;
-         }
       }
+   }
+
+   static Object openFamilyResult(ServerPlayerEntity player) throws ReflectiveOperationException {
+      Class<?> api = bankType();
+      if (api == null) throw new IllegalStateException("BankMod 未加载或家庭账户接口不兼容");
+      return api.getMethod("open", ServerPlayerEntity.class, String.class, String.class, UUID.class)
+            .invoke(null, player, "societybots", "household", player.getUuid());
+   }
+
+   static Object fundFamilyResult(ServerPlayerEntity player, UUID operation, int amount) throws ReflectiveOperationException {
+      Class<?> api = bankType();
+      if (api == null) throw new IllegalStateException("BankMod 未加载或家庭账户接口不兼容");
+      return api.getMethod("fund", ServerPlayerEntity.class, String.class, String.class, UUID.class, BigInteger.class, UUID.class)
+            .invoke(null, player, "societybots", "household", player.getUuid(), BigInteger.valueOf(amount), operation);
    }
 
    private record JobSession(UUID token, long expires) {

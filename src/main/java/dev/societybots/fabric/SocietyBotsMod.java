@@ -189,6 +189,7 @@ public final class SocietyBotsMod implements ModInitializer {
                   .then(WorkSites.command())
                   .then(ConstructionWork.command())
                   .then(EngineeringCommands.command())
+                  .then(HouseholdCommands.command())
                   .then(LiveDismissal.command())
                   .then(NightDuty.command())
                   .then(
@@ -809,13 +810,14 @@ public final class SocietyBotsMod implements ModInitializer {
          if (!plan.future().isDone()) continue;
          it.remove();
          var player = plan.player();
-         if (player != null && (server.getPlayerManager().getPlayer(player.getUuid()) != player
-               || !ResidentActors.canConfigure(plan.source()) || player.getWorld() != plan.world()
-               || !player.getBlockPos().equals(plan.position()))) continue;
-         var accepted = LocalModel.proposal(plan.future().getNow(""))
-               .flatMap(goal -> plan.ticket().accept(goal.name(), plan.ticket().observed(), System.nanoTime()));
-         plan.source().sendFeedback(() -> Text.literal("模拟规划（" + (accepted.isPresent() ? "模型" : "本地规则回退")
-               + "）：" + accepted.orElse(plan.fallback()) + "；未执行任何动作。"), false);
+         var onlinePlayer = player == null ? null : server.getPlayerManager().getPlayer(player.getUuid());
+         boolean current = ResidentActors.canConfigure(plan.source()) && (player == null
+               || (onlinePlayer == player && player.getWorld() == plan.world()
+               && player.getBlockPos().equals(plan.position())));
+         String message = PlanFeedback.completed(plan.future(), plan.ticket(), plan.fallback(), current, System.nanoTime());
+         // A respawn/reconnect can replace the original player object while retaining its UUID.
+         PlanFeedback.deliver(message, plan.source(), player == null || onlinePlayer == player,
+               text -> { if (onlinePlayer != null) onlinePlayer.sendMessage(text, false); });
       }
       if (plans.isEmpty()) PLANS.remove(server);
    }

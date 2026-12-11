@@ -27,7 +27,11 @@ class DualBrainWiringTest {
         assertTrue(fields.stream().anyMatch(f -> f.owner.endsWith("ModelLanes$Lane") && f.name.equals("PLANNER")));
         assertTrue(calls("fabric/SocietyBotsMod", "plan").containsAll(List.of("request", "goalSchema", "submit", "call")));
         var polls = calls("fabric/SocietyBotsMod", "pollPlans");
-        assertTrue(polls.containsAll(List.of("isDone", "getNow", "proposal", "accept", "fallback", "getPlayer", "canConfigure")));
+        assertTrue(polls.containsAll(List.of("isDone", "completed", "deliver", "fallback", "getPlayer", "canConfigure", "getBlockPos")));
+        assertTrue(calls("fabric/PlanFeedback", "completed").containsAll(List.of("getNow", "proposal", "accept")));
+        assertFalse(instructions("fabric/PlanFeedback", "completed").stream().filter(i -> i instanceof MethodInsnNode)
+                .map(i -> (MethodInsnNode)i).anyMatch(c -> Set.of("join", "send", "sleep").contains(c.name)
+                        || c.name.equals("get") && c.owner.startsWith("java/util/concurrent/")));
         for (String method : List.of("plan", "pollPlans"))
             assertFalse(instructions("fabric/SocietyBotsMod", method).stream().filter(i -> i instanceof MethodInsnNode)
                     .map(i -> (MethodInsnNode)i).anyMatch(c -> Set.of("join", "send", "sleep").contains(c.name)
