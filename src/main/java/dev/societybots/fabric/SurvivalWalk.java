@@ -77,8 +77,7 @@ final class SurvivalWalk {
     void pause() { motion.stop();if(pausedAt<0) pausedAt=bot.getServer().getTicks(); }
     void resume() { if(pausedAt>=0) { deadline+=bot.getServer().getTicks()-pausedAt;pausedAt=-1; } progress.resume(bot.getServer().getTicks(),bot.getX(),bot.getY(),bot.getZ());stopped=false; }
     private boolean arrived() {
-        if(groundAnchor!=null && (!groundVerified || !groundStance(cell(bot.getBlockPos()),cell(groundAnchor))
-                || !currentFooting() || treeSupport(world.getBlockState(bot.getBlockPos().down())))) return false;
+        if(groundAnchor!=null && (!groundVerified || !verifiedGround(bot,groundAnchor) || !currentFooting())) return false;
         if(pickupBox!=null) return bot.getBoundingBox().expand(1.5).intersects(pickupBox)
             && world.raycast(new RaycastContext(bot.getEyePos(),pickupBox.getCenter(),RaycastContext.ShapeType.COLLIDER,
                 RaycastContext.FluidHandling.NONE,bot)).getType()==HitResult.Type.MISS;
@@ -196,7 +195,7 @@ final class SurvivalWalk {
     }
     private void capture(SurvivalRuntime runtime) {
         if(captureIndex==0) {
-            origin=cell(bot.getBlockPos());goals=List.of();goal=segmentGoal();capture.clear();
+            origin=cell(groundFeet(bot));goals=List.of();goal=segmentGoal();capture.clear();
             if(goal==null) { blockReason=interaction?"no_interaction_stance":"no_segment_stance";stopped=true;return; }
             if(goals.isEmpty()) goals=List.of(goal);
         }
@@ -207,7 +206,7 @@ final class SurvivalWalk {
             CellPos p=origin.add(x,y,z);capture.put(p,sample(block(p)));copied++;
         }
         if(captureIndex==VOLUME) {
-            if(cell(bot.getBlockPos()).distanceSquared(origin)>4) { captureIndex=0;return; }
+            if(cell(groundFeet(bot)).distanceSquared(origin)>4) { captureIndex=0;return; }
             snapshot=groundAnchor==null?new BlockSnapshot(capture):new BlockSnapshot(capture,groundAnchor.getY()-1,groundAnchor.getY()+1);
             future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,pillars()),goals,runtime.budget);
             capture.clear();captureIndex=0;
@@ -231,7 +230,8 @@ final class SurvivalWalk {
                 candidates.add(cell(p));
             }
             candidates.sort(Comparator.comparingDouble(p->p.distanceSquared(origin)));
-            goals=planningInteractionGoals(origin,candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
+            goals=verifiedInteractionGoals(origin,candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5),
+                groundAnchor!=null && verifiedGround(bot,groundAnchor) && currentFooting() && liveInteraction());
             return goals.isEmpty()?null:goals.get(0);
         }
         List<CellPos> candidates=new ArrayList<>();
@@ -285,6 +285,42 @@ final class SurvivalWalk {
         // Keep all ground alternatives in one search; standability alone does not imply a route.
         var ground=viable.stream().filter(p->p.y()<=origin.y()+1).toList();
         return List.copyOf(ground.isEmpty()?viable:ground);
+    }
+    static List<CellPos> verifiedInteractionGoals(CellPos origin,List<CellPos> candidates,Predicate<CellPos> supported,boolean liveReachableStand) {
+        // Search must still expand a node, even when no movement is necessary. The actual AABB
+        // and eye ray, rather than an invented cell-center pose, certify this zero-movement goal.
+        if(liveReachableStand) {
+            var goals=new LinkedHashSet<CellPos>();goals.add(origin);goals.addAll(planningInteractionGoals(origin,candidates,supported));
+            return List.copyOf(goals);
+        }
+        return planningInteractionGoals(origin,candidates,supported);
+    }
+    private boolean liveInteraction() {
+        if(pickupBox==null) return reachable(bot,target);
+        return bot.getBoundingBox().expand(1.5).intersects(pickupBox)
+            && world.raycast(new RaycastContext(bot.getEyePos(),pickupBox.getCenter(),RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,bot)).getType()==HitResult.Type.MISS;
+    }
+    static BlockPos groundFeet(ServerPlayerEntity bot) {
+        return bot.getBlockPos().withY(groundHeight(bot.getY(),bot.isOnGround()));
+    }
+    static int groundHeight(double y,boolean grounded) {
+        return grounded && Math.abs(y-Math.rint(y))<FOOT_CONTACT?(int)Math.rint(y):MathHelper.floor(y);
+    }
+    static Box groundContactBody(Box body) {
+        double dy=Math.rint(body.minY)-body.minY;
+        return (Math.abs(dy)<FOOT_CONTACT?body.offset(0,dy,0):body).contract(1.0e-7);
+    }
+    static boolean verifiedGround(ServerPlayerEntity bot,BlockPos anchor) {
+        var world=bot.getServerWorld();
+        return bot.isOnGround() && groundStance(cell(groundFeet(bot)),cell(anchor))
+            && world.isSpaceEmpty(bot,groundContactBody(bot.getBoundingBox()))
+            && currentFooting(bot.getBoundingBox(),p->loaded(world,p) && LandAuthority.mayTraverse(bot,p),p->{
+                if(!loaded(world,p) || !world.getFluidState(p).isEmpty()) return List.of();
+                var state=world.getBlockState(p);
+                if(treeSupport(state) || state.getBlock() instanceof FallingBlock || state.isOf(Blocks.MAGMA_BLOCK)) return List.of();
+                return state.getCollisionShape(world,p).getBoundingBoxes();
+            });
     }
     static List<CellPos> interactionStances(CellPos origin,CellPos target,double eyeHeight) {
         Set<CellPos> candidates=new LinkedHashSet<>();

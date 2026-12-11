@@ -154,7 +154,7 @@ class SurvivalStanceRouteTest {
 
     @Test void craftAndChopScoutSkipCanopyEvenWhenItIsFirstAdmissibleEndpoint() {
         var feet=SurvivalWalk.block(start);var high=feet.east(16).up(8);var ground=feet.south(16);
-        for(var skill:List.of(Skill.CHOP_TREE,Skill.CRAFT_AND_SMELT)) {
+        for(var skill:List.of(Skill.CHOP_TREE,Skill.CRAFT_AND_SMELT,Skill.EXPLORE_WILDERNESS)) {
             var scout=new IndependentAutonomyScout();var selected=new ArrayList<BlockPos>();
             var result=scout.choose(feet,0,0,p->(p.equals(high) || p.equals(ground))
                 && IndependentAutonomy.groundResourceScout(skill,feet,p,p.equals(high)),p->{selected.add(p);return true;});
@@ -162,7 +162,7 @@ class SurvivalStanceRouteTest {
             assertFalse(IndependentAutonomy.groundResourceScout(skill,feet,feet.east(),true));
             assertFalse(IndependentAutonomy.groundResourceScout(skill,feet,high,false));
         }
-        assertTrue(IndependentAutonomy.groundResourceScout(Skill.EXPLORE_WILDERNESS,feet,high,true));
+        assertFalse(IndependentAutonomy.groundResourceScout(Skill.EXPLORE_WILDERNESS,feet,high,true));
     }
 
     @Test void multiGoalSameCellSuccessCanCenterOnActualGoalInsteadOfFirstCandidate() throws Exception {

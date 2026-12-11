@@ -68,7 +68,7 @@ class SurvivalWalkGoalTest {
         var goal=code.methods.stream().filter(m->m.name.equals("segmentGoal")).findFirst().orElseThrow();
         var calls=Arrays.stream(goal.instructions.toArray()).filter(i->i instanceof MethodInsnNode).map(i->(MethodInsnNode)i).toList();
         assertEquals(1,calls.stream().filter(c->c.name.equals("planningGoal")).count());
-        assertTrue(calls.stream().anyMatch(c->c.name.equals("planningInteractionGoals")),"interaction submits all ground alternatives");
+        assertTrue(calls.stream().anyMatch(c->c.name.equals("verifiedInteractionGoals")),"interaction submits the live stand and all ground alternatives");
         assertFalse(calls.stream().anyMatch(c->c.name.equals("liveFooting")),"support must be a preference passed to the selector, not a candidate admission gate");
         for(String name:List.of("allowed","bodyClear","raycast","sample")) assertTrue(calls.stream().anyMatch(c->c.name.equals(name)),name);
         var tick=code.methods.stream().filter(m->m.name.equals("tick")).findFirst().orElseThrow();

@@ -23,7 +23,8 @@ class SurvivalEngineWiringTest {
         for(var m:autonomy.methods) for(var i:m.instructions) if(i instanceof MethodInsnNode call) assertFalse(call.owner.endsWith("/WorkWalk"));
         requires("fabric/IndependentAutonomy","chooseResource","TargetScanner","step");
         requires("fabric/IndependentAutonomy","chooseResource","IndependentAutonomy","cheapApproach");
-        requires("fabric/IndependentAutonomy","prepareTree","TickBudget","scan");
+        requires("fabric/IndependentAutonomy","acquireGroundTree","GroundTreeScanner","step");
+        requires("survival/GroundTreeScanner","step","TickBudget","scan");
         requires("fabric/SurvivalWalk","capture","PathGateway","submit");
         requires("fabric/SurvivalWalk","capture","BlockSnapshot","<init>");
         requires("fabric/SurvivalWalk","tick","SurvivalWalk","liveFooting");
@@ -36,7 +37,7 @@ class SurvivalEngineWiringTest {
         requires("fabric/IndependentAutonomy","workTick","ScaffoldTearDown","tickTree");
     }
     @Test void asyncCoreContainsNoMinecraftWorldOrClientDependencyAndQueueIsBounded() throws Exception {
-        for(String name:List.of("PathGateway","BlockSnapshot","TargetScanner","PriorityScheduler","TaskNode","ResourceTask","CraftTask","FailureBlacklist")) {
+        for(String name:List.of("PathGateway","BlockSnapshot","TargetScanner","GroundTreeScanner","PriorityScheduler","TaskNode","ResourceTask","CraftTask","FailureBlacklist")) {
             var c=code("survival/"+name);
             for(var m:c.methods) for(var i:m.instructions) {
                 if(i instanceof MethodInsnNode call) assertFalse(call.owner.startsWith("net/minecraft/"),name+" -> "+call.owner);
