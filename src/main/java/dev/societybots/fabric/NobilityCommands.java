@@ -3,6 +3,7 @@ package dev.societybots.fabric;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import dev.societybots.core.DiplomacyLedger;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -72,6 +73,20 @@ final class NobilityCommands {
          .then(proposal("forward", 11))
          .then(person("peace", 12))
          .then(
+            CommandManager.literal("pact")
+               .then(
+                  CommandManager.argument("action", StringArgumentType.word())
+                     .then(
+                        CommandManager.argument("target", StringArgumentType.word())
+                           .executes(context -> pact(
+                              context.getSource(),
+                              StringArgumentType.getString(context, "action"),
+                              StringArgumentType.getString(context, "target")
+                           ))
+                     )
+               )
+         )
+         .then(
             CommandManager.literal("audience")
                .then(
                   CommandManager.argument("ruler", StringArgumentType.word())
@@ -94,8 +109,44 @@ final class NobilityCommands {
          .then(CommandManager.literal("help").executes(var1 -> {
             feedback(var1.getSource(), Text.literal(var0 + " info/list/inbox 查看；apply/grant/transfer/swap/appoint/peace 后加玩家名或 UUID。"));
             feedback(var1.getSource(), Text.literal(var0 + " crown/dismiss 操作本人；accept/reject/forward/approve 后加提案 UUID。"));
+            feedback(var1.getSource(), Text.literal(var0 + " pact <ally|break|war|truce|invite|pledge|leave> <在线玩家名或 UUID>。"));
             return 1;
          }));
+   }
+
+   static DiplomacyLedger.Action pactAction(String word) {
+      return switch (word.toLowerCase(Locale.ROOT)) {
+         case "ally" -> DiplomacyLedger.Action.ALLY;
+         case "break" -> DiplomacyLedger.Action.BREAK;
+         case "war" -> DiplomacyLedger.Action.WAR;
+         case "truce" -> DiplomacyLedger.Action.TRUCE;
+         case "invite" -> DiplomacyLedger.Action.INVITE;
+         case "pledge" -> DiplomacyLedger.Action.PLEDGE;
+         case "leave" -> DiplomacyLedger.Action.LEAVE;
+         default -> null;
+      };
+   }
+
+   private static int pact(ServerCommandSource source, String actionWord, String targetWord) {
+      if (!(source.getEntity() instanceof ServerPlayerEntity player) || !LiveHiring.human(player)) {
+         return 0;
+      }
+      DiplomacyLedger.Action action = pactAction(actionWord);
+      if (action == null) {
+         feedback(source, Text.literal("外交动作：ally / break / war / truce / invite / pledge / leave。"));
+         return 0;
+      }
+      UUID target = parseUuid(targetWord);
+      if (target == null) {
+         ServerPlayerEntity online = player.getServer().getPlayerManager().getPlayer(targetWord);
+         if (online == null) {
+            feedback(source, Text.literal("找不到在线玩家，请用在线玩家名或 UUID。"));
+            return 0;
+         }
+         target = online.getUuid();
+      }
+      feedback(source, Text.literal(LiveDiplomacy.action(player, action.ordinal() + 1, target)));
+      return 1;
    }
 
    private static LiteralArgumentBuilder<ServerCommandSource> self(String var0, int var1) {
