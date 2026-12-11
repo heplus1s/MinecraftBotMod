@@ -68,7 +68,6 @@ final class SurvivalWalk {
         if(!world.getServer().isOnThread()) throw new IllegalStateException("motor off thread");
         long now=bot.getServer().getTicks();
         if(stopped || !SocietyBotsMod.isRegisteredOrdinary(bot) || !bot.isAlive() || bot.getServerWorld()!=world || bot.hasVehicle() || now>=deadline) return Result.BLOCKED;
-        if(bot.isOnGround() && !liveFooting(bot.getX(),bot.getY(),bot.getZ())) return Result.BLOCKED;
         if(arrived()) { motion.stop();return Result.REACHED; }
         if(progress.stalled(now,bot.getX(),bot.getY(),bot.getZ(),breaking!=null,dig)) return Result.BLOCKED;
         var runtime=SurvivalRuntime.of(bot.getServer());
@@ -90,6 +89,9 @@ final class SurvivalWalk {
             }
         }
         if(step>=plan.steps().size()) { plan=null;capture.clear();captureIndex=0;return Result.MOVING; }
+        // Transient current support must not prevent snapshot capture or async submission.
+        // Revalidate it once a plan step is ready to execute, before any motor or clearing action.
+        if(bot.isOnGround() && !liveFooting(bot.getX(),bot.getY(),bot.getZ())) return Result.BLOCKED;
         var edge=plan.steps().get(step);var to=block(edge.to());
         if(!allowed(to) || !allowed(to.up())) return Result.BLOCKED;
         if(bot.getPos().squaredDistanceTo(Vec3d.ofBottomCenter(to))<0.10 && liveFooting(bot.getX(),bot.getY(),bot.getZ())) {

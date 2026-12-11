@@ -79,6 +79,24 @@ class SurvivalEngineTest {
         for(int n=0;n<TickBudget.ACTIONS;n++) assertTrue(budget.action());assertFalse(budget.action());budget.begin(4);assertTrue(budget.action());
         var actor=UUID.randomUUID();assertTrue(budget.action(actor));assertFalse(budget.action(actor));budget.begin(5);assertTrue(budget.action(actor));
     }
+    @Test void distantInteractionApproachSubmitsAndSpendsRealExpansionTokens() throws Exception {
+        var start=new CellPos(-40,71,-229);
+        var target=start.add(0,0,-7);var stance=target.add(0,0,1);
+        var cells=new HashMap<CellPos,BlockSnapshot.Cell>();
+        // Same 15 x 15 x 9 capture window as SurvivalWalk, with a solid resource seven blocks away.
+        for(int x=-7;x<=7;x++) for(int z=-7;z<=7;z++) for(int y=-3;y<=5;y++)
+            cells.put(start.add(x,y,z),y<0?BlockSnapshot.Cell.SOLID:BlockSnapshot.Cell.AIR);
+        cells.put(target,BlockSnapshot.Cell.SOLID);
+        var budget=new TickBudget();budget.begin(1);
+        try(var gateway=new PathGateway()) {
+            var plan=gateway.submit(new BlockSnapshot(cells),new PathGateway.Request(start,stance,512,0),budget)
+                .get(5,TimeUnit.SECONDS);
+            assertEquals(PathGateway.Status.FOUND,plan.status());assertEquals(6,plan.steps().size());
+            assertEquals(stance,plan.steps().get(5).to());
+            assertTrue(plan.expansions()>0 && plan.expansions()<=512);
+            assertEquals(plan.expansions(),budget.nodes(),"the SB_SURVIVAL node counter must receive actual work");
+        }
+    }
     static class State { boolean safety,flee,food;List<String> events=new ArrayList<>(); }
     TaskNode<State> task(String name,TaskNode<State> child) {
         return new TaskNode<>() {

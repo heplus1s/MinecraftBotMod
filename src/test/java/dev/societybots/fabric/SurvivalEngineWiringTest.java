@@ -47,6 +47,42 @@ class SurvivalEngineWiringTest {
         requires("survival/PathGateway","submit","CompletableFuture","supplyAsync");
         requires("survival/PathGateway","search","TickBudget","node");
     }
+    @Test void transientCurrentFootingFailureCannotShortCircuitCaptureOrPendingPlan() throws Exception {
+        // Check the real adapter's dispatch order without booting a Minecraft server.
+        var tick=calls(code("fabric/SurvivalWalk"),"tick");
+        int capture=-1,receive=-1,ground=-1,footing=-1,edge=-1,motor=-1;
+        for(int i=0;i<tick.size();i++) {
+            var call=tick.get(i);
+            if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("capture")) capture=i;
+            if(call.owner.equals("java/util/concurrent/CompletableFuture") && call.name.equals("getNow")) receive=i;
+            if(call.name.equals("isOnGround")) ground=i;
+            if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("liveFooting") && footing<0) footing=i;
+            if(call.owner.endsWith("/PathGateway$Step") && call.name.equals("to") && edge<0) edge=i;
+            if(call.owner.endsWith("/CarpetMotion") && call.name.equals("move") && motor<0) motor=i;
+        }
+        assertTrue(capture>=0 && receive>=0);
+        assertTrue(ground>capture && ground>receive,
+            "current support must not reject snapshot capture, a pending future, or its completed plan");
+        assertTrue(footing>ground && edge>footing && motor>edge,
+            "current footing must still be revalidated before executing any plan step");
+        requires("fabric/SurvivalWalk","capture","PathGateway","submit");
+    }
+    @Test void distantTreeAndResourceJobsTickTheirRouteBeforeHarvestReachCheck() throws Exception {
+        for(String method:List.of("chooseResource","continueTree")) {
+            requires("fabric/IndependentAutonomy",method,"SurvivalWalk","toInteraction");
+            requires("fabric/IndependentAutonomy",method,"IndependentAutonomy$Job","<init>");
+        }
+        requires("fabric/IndependentAutonomy","chooseResource","IndependentAutonomy","continueTree");
+        requires("fabric/IndependentAutonomy","workTick","IndependentAutonomy","advance");
+        var advance=calls(code("fabric/IndependentAutonomy"),"advance");
+        int walk=-1,reach=-1;
+        for(int i=0;i<advance.size();i++) {
+            var call=advance.get(i);
+            if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("tick")) walk=i;
+            if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("reachable")) reach=i;
+        }
+        assertTrue(walk>=0 && reach>walk,"distant jobs must advance the route before requiring harvest reach");
+    }
     @Test void householdFreeCivilianPurchaseAuthorizesDistinctGrantAndChecksDurableReceiptBeforePosting() throws Exception {
         requires("militia/LightUnitEconomy","commit","HouseholdBank","authorizeLightPurchase");
         requires("militia/LightUnitEconomy","settle","HouseholdBank","lightPurchaseReceipt");
