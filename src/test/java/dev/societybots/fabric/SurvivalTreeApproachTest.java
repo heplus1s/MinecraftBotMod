@@ -73,7 +73,8 @@ class SurvivalTreeApproachTest {
         assertEquals(71,first.getY());failed.add(first);
         var second=IndependentAutonomy.treeTarget(logs,failed,p->false,feet);
         assertEquals(72,second.getY());failed.add(second);
-        assertEquals(77,IndependentAutonomy.treeTarget(logs,failed,p->false,feet).getY());
+        assertNull(IndependentAutonomy.treeTarget(logs,failed,p->false,feet),"defer the crown until working from higher terrain");
+        assertEquals(77,IndependentAutonomy.treeTarget(logs,failed,p->true,feet.up(5)).getY());
         failed.addAll(logs);assertNull(IndependentAutonomy.treeTarget(logs,failed,p->false,feet));
     }
 

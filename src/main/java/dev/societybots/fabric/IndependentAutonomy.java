@@ -835,10 +835,10 @@ public final class IndependentAutonomy {
     }
     private static boolean cheapApproach(Session s,BlockPos p) {
         if(SurvivalWalk.reachable(s.bot,p)) return true;
-        for(Direction d:Direction.Type.HORIZONTAL) {
-            var stance=p.offset(d);
+        for(var at:SurvivalWalk.interactionStances(SurvivalWalk.cell(p),SurvivalWalk.cell(p),s.bot.getStandingEyeHeight())) {
+            var stance=SurvivalWalk.block(at);
             if(SurvivalWalk.loaded(s.world,stance) && safeWalk(s.bot,stance)
-                    && s.world.getBlockState(stance).getCollisionShape(s.world,stance).isEmpty()
+                    && safeWalk(s.bot,stance.up())
                     && WalkTerrain.standable(s.world,stance)) return true;
         }
         return false;
@@ -872,11 +872,18 @@ public final class IndependentAutonomy {
     private static IndependentAutonomyScout.Selection chooseScout(Session s, int now, BlockPos anchor) {
         var selection = s.scout.choose(s.bot.getBlockPos(), Math.floorMod(s.cursor++, 8), now,
                 pos -> !s.retry.containsKey(pos) && safeWalk(s.bot, pos) && WalkTerrain.standable(s.world, pos)
+                        && groundResourceScout(s.skill,s.bot.getBlockPos(),pos,
+                            s.world.getBlockState(pos.down()).isIn(BlockTags.LEAVES) || s.world.getBlockState(pos.down()).isIn(BlockTags.LOGS))
                         && VillageSettlements.noConstructionInBand(s.world, pos),
                 pos -> prepareScout(s, pos, now));
         // Also terminates a crafting fallback in this plan pass instead of waiting for its 6000-tick timeout.
         if (selection != IndependentAutonomyScout.Selection.FOUND) s.blockReason = selection.reason();
         return selection;
+    }
+
+    static boolean groundResourceScout(Skill skill,BlockPos start,BlockPos target,boolean treeSupport) {
+        return skill!=Skill.CHOP_TREE && skill!=Skill.CRAFT_AND_SMELT
+            || !treeSupport && Math.abs(target.getY()-start.getY())<=1;
     }
 
     private static boolean prepareScout(Session s, BlockPos pos, int now) {
@@ -1375,6 +1382,8 @@ public final class IndependentAutonomy {
         for(BlockPos p:logs) {
             if(failed.contains(p)) continue;
             boolean close=reachable.test(p);
+            // Defer crowns above a ground cut's eye reach. Other surveyed trunk logs keep their attempts.
+            if(!close && p.getY()>feet.getY()+4) continue;
             if(best==null || close && !bestReachable || close==bestReachable &&
                     (p.getY()!=best.getY() ? (close?p.getY()>best.getY():p.getY()<best.getY())
                         : p.getSquaredDistance(feet)<best.getSquaredDistance(feet))) {

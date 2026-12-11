@@ -29,6 +29,7 @@ final class SurvivalWalk {
     private final Map<CellPos,BlockSnapshot.Cell> capture=new HashMap<>();
     private final ArrayDeque<BlockPos> scaffoldDebt;
     private CellPos origin,goal;
+    private List<CellPos> goals=List.of();
     private int captureIndex,step;
     private CompletableFuture<PathGateway.Plan> future;
     private BlockSnapshot snapshot;
@@ -87,14 +88,16 @@ final class SurvivalWalk {
                 plan=future.getNow(null);future=null;step=0;
                 if(plan!=null && plan.status()==PathGateway.Status.BUDGET_EXHAUSTED && plan.steps().isEmpty()) {
                     // Queue/token backpressure is not evidence that a resource is unreachable.
-                    future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),runtime.budget);
+                    future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),goals,runtime.budget);
                     plan=null;progress.resume(now,bot.getX(),bot.getY(),bot.getZ());return Result.MOVING;
                 }
                 snapshot=null;
                 if(plan==null) return retry("path_missing",now,false);
+                if(plan.status()==PathGateway.Status.FOUND)
+                    goal=plan.steps().isEmpty()?origin:plan.steps().get(plan.steps().size()-1).to();
                 if(plan.steps().isEmpty()) {
                     if(needsCentering(plan,origin,goal)) centering=true;
-                    else return retry("path_no_route",now,true);
+                    else return retry("path_no_route",now,!localInteraction(origin,cell(target),interaction));
                 }
             } else {
                 capture(runtime);
@@ -178,8 +181,9 @@ final class SurvivalWalk {
     }
     private void capture(SurvivalRuntime runtime) {
         if(captureIndex==0) {
-            origin=cell(bot.getBlockPos());goal=segmentGoal();capture.clear();
-            if(goal==null) { blockReason="no_interaction_stance";stopped=true;return; }
+            origin=cell(bot.getBlockPos());goals=List.of();goal=segmentGoal();capture.clear();
+            if(goal==null) { blockReason=interaction?"no_interaction_stance":"no_segment_stance";stopped=true;return; }
+            if(goals.isEmpty()) goals=List.of(goal);
         }
         // Snapshot copying shares the global scan pool with target recognition and flood blacklisting.
         int copied=0;
@@ -190,13 +194,13 @@ final class SurvivalWalk {
         if(captureIndex==VOLUME) {
             if(cell(bot.getBlockPos()).distanceSquared(origin)>4) { captureIndex=0;return; }
             snapshot=new BlockSnapshot(capture);
-            future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),runtime.budget);
+            future=runtime.paths.submit(snapshot,new PathGateway.Request(origin,goal,512,SurvivalScaffolds.materialCount(bot)),goals,runtime.budget);
             capture.clear();captureIndex=0;
         }
     }
     private CellPos segmentGoal() {
         CellPos end=cell(target);
-        if(interaction && origin.distanceSquared(end)<64) {
+        if(localInteraction(origin,end,interaction)) {
             // A cheap visible stance check; all graph searching is left to the async gateway.
             List<CellPos> candidates=new ArrayList<>();
             for(CellPos stance:interactionStances(origin,end,bot.getStandingEyeHeight())) {
@@ -208,22 +212,18 @@ final class SurvivalWalk {
                 candidates.add(cell(p));
             }
             candidates.sort(Comparator.comparingDouble(p->p.distanceSquared(origin)));
-            CellPos best=planningGoal(candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
-            if(best!=null) return best;
-            if(end.y()>origin.y()+1 && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
-            return null;
+            goals=planningInteractionGoals(origin,candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
+            return goals.isEmpty()?null:goals.get(0);
         }
-        int dx=end.x()-origin.x(),dz=end.z()-origin.z();double scale=Math.max(1,Math.max(Math.abs(dx),Math.abs(dz))/5d);
-        int x=origin.x()+(int)Math.round(dx/scale),z=origin.z()+(int)Math.round(dz/scale);
         List<CellPos> candidates=new ArrayList<>();
-        for(int dy:new int[]{0,1,-1,2,-2,3}) {
-            CellPos p=new CellPos(x,origin.y()+dy,z);var b=block(p);
+        for(CellPos p:segmentStances(origin,end)) {
+            var b=block(p);
             if(!rejectedGoals.contains(p) && allowed(b) && Double.isFinite(sample(b).clearance()) && Double.isFinite(sample(b.up()).clearance())) candidates.add(p);
         }
         CellPos best=planningGoal(candidates,p->liveFooting(p.x()+0.5,p.y(),p.z()+0.5));
-        if(best!=null) return best;
+        if(best!=null) { goals=candidates.stream().filter(p->p.y()==best.y()).toList();return best; }
         // Vertical crowns use a bounded pillar segment, with explicit temporary debt.
-        if(dx==0 && dz==0 && end.y()>origin.y() && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
+        if(end.x()==origin.x() && end.z()==origin.z() && end.y()>origin.y() && SurvivalScaffolds.materialCount(bot)>0) return origin.add(0,1,0);
         return null;
     }
     static CellPos planningGoal(List<CellPos> candidates,Predicate<CellPos> supported) {
@@ -231,15 +231,42 @@ final class SurvivalWalk {
         // Geometry/authority already passed. Let A* validate snapshot support before the motor rechecks it live.
         return candidates.isEmpty()?null:candidates.get(0);
     }
+    static boolean localInteraction(CellPos origin,CellPos target,boolean interaction) {
+        // A tall nearby crown is still an interaction target, not an exact canopy destination.
+        return interaction && Math.abs(target.x()-origin.x())<=R && Math.abs(target.z()-origin.z())<=R;
+    }
+    static int[] segmentHeights(CellPos origin,CellPos target) {
+        int toward=Math.max(LOW+1,Math.min(HIGH-1,target.y()-origin.y()));
+        return java.util.stream.IntStream.rangeClosed(LOW+1,HIGH-1).boxed()
+            .sorted(Comparator.comparingInt(dy->Math.abs(dy-toward))).mapToInt(Integer::intValue).toArray();
+    }
+    static List<CellPos> segmentStances(CellPos origin,CellPos target) {
+        int dx=target.x()-origin.x(),dz=target.z()-origin.z();
+        double scale=Math.max(1,Math.max(Math.abs(dx),Math.abs(dz))/5d);
+        int x=origin.x()+(int)Math.round(dx/scale),z=origin.z()+(int)Math.round(dz/scale);
+        int[][] offsets=scale>1?new int[][]{{0,0},{1,0},{-1,0},{0,1},{0,-1}}:new int[][]{{0,0}};
+        var candidates=new ArrayList<CellPos>();
+        // A blocked projected column is not a blocked route. Terminal points retain exact X/Z.
+        for(int dy:segmentHeights(origin,target)) for(int[] offset:offsets)
+            candidates.add(new CellPos(x+offset[0],origin.y()+dy,z+offset[1]));
+        return candidates;
+    }
+    static List<CellPos> planningInteractionGoals(CellPos origin,List<CellPos> candidates,Predicate<CellPos> supported) {
+        var stable=candidates.stream().filter(supported).toList();
+        var viable=stable.isEmpty()?candidates:stable;
+        // Keep all ground alternatives in one search; standability alone does not imply a route.
+        var ground=viable.stream().filter(p->p.y()<=origin.y()+1).toList();
+        return List.copyOf(ground.isEmpty()?viable:ground);
+    }
     static List<CellPos> interactionStances(CellPos origin,CellPos target,double eyeHeight) {
         Set<CellPos> candidates=new LinkedHashSet<>();
-        // Ground near the bot can reach a crown. A stance need not be at the target's height.
-        for(int y:new int[]{origin.y(),origin.y()-1,origin.y()+1,target.y()-1,target.y(),target.y()+1})
-            for(int[] d:new int[][]{{1,0},{-1,0},{0,1},{0,-1}}) for(int distance=1;distance<=3;distance++) {
-                CellPos p=new CellPos(target.x()+d[0]*distance,y,target.z()+d[1]*distance);
+        // The whole eye-reach disk includes diagonals and standing below overhead logs.
+        for(int y=origin.y()+LOW+1;y<=origin.y()+HIGH-1;y++)
+            for(int dx=-4;dx<=4;dx++) for(int dz=-4;dz<=4;dz++) {
+                CellPos p=new CellPos(target.x()+dx,y,target.z()+dz);
                 double dy=y+eyeHeight-target.y()-0.5;
                 if(Math.abs(p.x()-origin.x())<=R-1 && Math.abs(p.z()-origin.z())<=R-1
-                        && y>=origin.y()+LOW+1 && y<=origin.y()+HIGH-1 && distance*distance+dy*dy<=16) candidates.add(p);
+                        && dx*dx+dz*dz+dy*dy<=16) candidates.add(p);
             }
         return List.copyOf(candidates);
     }

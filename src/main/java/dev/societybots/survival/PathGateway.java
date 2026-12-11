@@ -23,7 +23,12 @@ public final class PathGateway implements AutoCloseable {
     }
     public int queueDepth() { return pool.getQueue().size(); }
     public CompletableFuture<Plan> submit(BlockSnapshot snapshot,Request request,TickBudget budget) {
-        try { return CompletableFuture.supplyAsync(()->search(snapshot,request,budget),pool); }
+        return submit(snapshot,request,List.of(request.goal()),budget);
+    }
+    public CompletableFuture<Plan> submit(BlockSnapshot snapshot,Request request,Collection<CellPos> goals,TickBudget budget) {
+        Set<CellPos> copied=Set.copyOf(goals);
+        if(copied.isEmpty()) throw new IllegalArgumentException("empty path goals");
+        try { return CompletableFuture.supplyAsync(()->search(snapshot,request,copied,budget),pool); }
         catch(RejectedExecutionException busy) { return CompletableFuture.completedFuture(new Plan(Status.BUDGET_EXHAUSTED,List.of(),0)); }
     }
     public static double baseCost(MovePrimitive move) {
@@ -47,17 +52,25 @@ public final class PathGateway implements AutoCloseable {
         return new Step(from,to,move,clear,cost);
     }
     private static double heuristic(CellPos p,CellPos goal) { return Math.max((Math.abs(p.x()-goal.x())+Math.abs(p.z()-goal.z()))*baseCost(MovePrimitive.WALK),Math.abs(p.y()-goal.y())*7); }
+    private static double heuristic(CellPos p,Set<CellPos> goals) {
+        double best=Double.POSITIVE_INFINITY;
+        for(CellPos goal:goals) best=Math.min(best,heuristic(p,goal));
+        return best;
+    }
     public static Plan search(BlockSnapshot s,Request req,TickBudget budget) {
+        return search(s,req,Set.of(req.goal()),budget);
+    }
+    private static Plan search(BlockSnapshot s,Request req,Set<CellPos> goals,TickBudget budget) {
         var open=new PriorityQueue<Open>(Comparator.comparingDouble(Open::f).thenComparingLong(Open::order));
         Map<State,Double> scores=new HashMap<>();Map<State,Link> links=new HashMap<>();
-        State start=new State(req.start,0),best=start; double bestH=heuristic(start.pos,req.goal);long order=0;int nodes=0;
+        State start=new State(req.start,0),best=start; double bestH=heuristic(start.pos,goals);long order=0;int nodes=0;
         scores.put(start,0d);open.add(new Open(start,0,bestH,order++));Status status=Status.FAIL;
         while(!open.isEmpty() && !Thread.currentThread().isInterrupted()) {
             if(nodes>=req.nodeLimit || !budget.node()) { status=Status.BUDGET_EXHAUSTED;break; }
             Open at=open.remove();if(at.g>scores.getOrDefault(at.state,Double.POSITIVE_INFINITY)) continue;nodes++;
-            double h=heuristic(at.state.pos,req.goal);
+            double h=heuristic(at.state.pos,goals);
             if(h<bestH) { bestH=h;best=at.state; }
-            if(at.state.pos.equals(req.goal)) { best=at.state;status=Status.FOUND;break; }
+            if(goals.contains(at.state.pos)) { best=at.state;status=Status.FOUND;break; }
             for(int[] d:new int[][]{{1,0},{-1,0},{0,1},{0,-1},{0,0}}) {
                 for(MovePrimitive move:MovePrimitive.values()) {
                     boolean pillar=move==MovePrimitive.PILLAR;
@@ -71,11 +84,11 @@ public final class PathGateway implements AutoCloseable {
                     State next=new State(to,at.state.pillars+(pillar?1:0));double g=at.g+edge.cost;
                     if(g>=scores.getOrDefault(next,Double.POSITIVE_INFINITY)) continue;
                     scores.put(next,g);links.put(next,new Link(at.state,edge));
-                    if(pillar) { if(heuristic(to,req.goal)<bestH) { best=next;bestH=heuristic(to,req.goal); } if(to.equals(req.goal)) status=Status.FOUND; }
-                    else open.add(new Open(next,g,g+heuristic(to,req.goal),order++));
+                    if(pillar) { if(heuristic(to,goals)<bestH) { best=next;bestH=heuristic(to,goals); } if(goals.contains(to)) status=Status.FOUND; }
+                    else open.add(new Open(next,g,g+heuristic(to,goals),order++));
                 }
             }
-            if(best.pos.equals(req.goal)) { status=Status.FOUND;break; }
+            if(goals.contains(best.pos)) { status=Status.FOUND;break; }
         }
         List<Step> path=new ArrayList<>();
         for(State p=best;!p.equals(start);) { Link link=links.get(p);if(link==null) break;path.add(link.step);p=link.parent; }

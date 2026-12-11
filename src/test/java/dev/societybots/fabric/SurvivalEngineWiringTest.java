@@ -57,7 +57,7 @@ class SurvivalEngineWiringTest {
             if(call.owner.equals("java/util/concurrent/CompletableFuture") && call.name.equals("getNow")) receive=i;
             if(call.name.equals("isOnGround")) ground=i;
             if(call.owner.endsWith("/SurvivalWalk") && call.name.equals("currentFooting") && footing<0) footing=i;
-            if(call.owner.endsWith("/PathGateway$Step") && call.name.equals("to") && edge<0) edge=i;
+            if(call.owner.endsWith("/PathGateway$Step") && call.name.equals("to") && footing>=0 && edge<0) edge=i;
             if(call.owner.endsWith("/CarpetMotion") && call.name.equals("move")) { if(motor<0) motor=i;lastMotor=i; }
         }
         assertTrue(capture>=0 && receive>=0);
@@ -78,6 +78,14 @@ class SurvivalEngineWiringTest {
         var advance=calls(code("fabric/IndependentAutonomy"),"advance");
         for(String gate:List.of("safeWalk","reachable","canPlayerModifyAt","ownedOrUntouched","harvestMatches","tryBreakBlock"))
             assertTrue(advance.stream().anyMatch(c->c.name.equals(gate)),gate);
+    }
+    @Test void case1AdapterUsesMultiGoalGatewayAndGroundResourceScoutAdmission() throws Exception {
+        var walk=code("fabric/SurvivalWalk");
+        for(String method:List.of("capture","tick"))
+            assertTrue(calls(walk,method).stream().anyMatch(c->c.owner.endsWith("/PathGateway") && c.name.equals("submit")
+                && c.desc.contains("Ljava/util/Collection;")),method+" must pass the actual alternative goals to A*");
+        requires("fabric/IndependentAutonomy","cheapApproach","SurvivalWalk","interactionStances");
+        requires("fabric/IndependentAutonomy","chooseScout","IndependentAutonomy","groundResourceScout");
     }
     @Test void distantTreeAndResourceJobsTickTheirRouteBeforeHarvestReachCheck() throws Exception {
         for(String method:List.of("chooseResource","continueTree")) {
