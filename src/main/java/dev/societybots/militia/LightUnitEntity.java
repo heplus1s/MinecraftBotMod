@@ -66,6 +66,9 @@ public final class LightUnitEntity extends VillagerEntity {
    private UUID haulOrderer;
    private int blueprintBlocked;
    private BlockPos blueprintGoal;
+   private BlockPos projectApproachGoal;
+   private BlockPos projectWaypoint;
+   private double projectApproachDistance;
    private LightUnitRecord.Status campaign = LightUnitRecord.Status.OWNED;
    private boolean carrying;
    private boolean deathSettled;
@@ -833,6 +836,7 @@ public final class LightUnitEntity extends VillagerEntity {
                if (!var7.equals(this.blueprintGoal)) {
                   this.blueprintGoal = var7;
                   this.blueprintBlocked = 0;
+                  this.projectApproachGoal = null;
                }
 
                if (!WorkerLand.loaded(var1, var7) || !this.blueprintCorridor(var1, var7)) {
@@ -885,9 +889,21 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean projectApproach(ServerWorld world,BlockPos target) {
+      if (!target.equals(this.projectApproachGoal)) {
+         this.projectApproachGoal = target.toImmutable();
+         this.projectWaypoint = null;
+         this.projectApproachDistance = Double.POSITIVE_INFINITY;
+      }
       if(target.isWithinDistance(this.getPos(),3.0)){this.stopWalking();return true;}
-      var waypoint=this.segmentGoal(target);
-      this.nearOrWalk(world,waypoint,26.0);return false;
+      double distance = Math.sqrt(target.getSquaredDistance(this.getPos()));
+      // Count consecutive checks without progress, rather than the total length of the approach.
+      if (distance + 0.25 < this.projectApproachDistance) {
+         this.projectApproachDistance = distance;
+         this.blueprintBlocked = 0;
+      }
+      // Keep an active leg stable as the worker moves, then advance at its arrival tolerance.
+      if (this.projectWaypoint == null || this.near(this.projectWaypoint)) this.projectWaypoint = this.segmentGoal(target);
+      this.nearOrWalk(world,this.projectWaypoint,26.0);return false;
    }
 
    private boolean blueprintCorridor(ServerWorld var1, BlockPos var2) {
@@ -1677,7 +1693,11 @@ public final class LightUnitEntity extends VillagerEntity {
 
    /** Same loaded-cell graph as WorkWalk; vanilla navigation only executes the resulting steps. */
    private Path walkPath(ServerWorld world, java.util.Set<BlockPos> goals) {
-      BlockPos from = BlockPos.ofFloored(this.getX(), this.getY() + 0.5, this.getZ());
+      BlockPos from = walkStart(BlockPos.ofFloored(this.getX(), this.getY() + 0.5, this.getZ()),
+         pos -> WalkTerrain.loaded(world, pos) && WalkTerrain.loaded(world, pos.up())
+            && this.movementPermitted(world, pos) && this.movementPermitted(world, pos.up()),
+         pos -> WalkTerrain.standable(world, pos));
+      if (from == null) return null;
       java.util.Set<Routes.Pos> destinations = new java.util.HashSet<>();
       for (BlockPos goal : goals) destinations.add(new Routes.Pos(goal.getX(), goal.getY(), goal.getZ()));
       Routes.View view = new Routes.View() {
@@ -1685,8 +1705,9 @@ public final class LightUnitEntity extends VillagerEntity {
          public boolean permitted(Routes.Node node) {
             Routes.Pos p = node.pos();
             BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
-            return Math.abs((long)p.x() - from.getX()) <= 12 && Math.abs((long)p.z() - from.getZ()) <= 12
-               && Math.abs((long)p.y() - from.getY()) <= 12 && WalkTerrain.standable(world, pos)
+            return Math.abs((long)p.x() - from.getX()) <= WalkPlanning.SEGMENT_LENGTH + 12
+               && Math.abs((long)p.z() - from.getZ()) <= WalkPlanning.SEGMENT_LENGTH + 12
+               && Math.abs((long)p.y() - from.getY()) <= WalkPlanning.SEGMENT_LENGTH + 12 && WalkTerrain.standable(world, pos)
                && movementPermitted(world, pos);
          }
          public List<Routes.Arc> observedEdges(Routes.Node node) {
@@ -1712,6 +1733,21 @@ public final class LightUnitEntity extends VillagerEntity {
       }
       var end = nodes.get(nodes.size() - 1);
       return new Path(nodes, new BlockPos(end.x, end.y, end.z), true);
+   }
+
+   /** Recover a terrain origin at staging without moving the entity or escaping a denied cell. */
+   private static BlockPos walkStart(BlockPos from, Predicate<BlockPos> allowed, Predicate<BlockPos> standable) {
+      if (!allowed.test(from)) return null;
+      if (standable.test(from)) return from;
+      BlockPos best = null;
+      double distance = Double.POSITIVE_INFINITY;
+      for (BlockPos pos : BlockPos.iterate(from.add(-1, -1, -1), from.add(1, 1, 1))) {
+         if (Math.abs(pos.getX() - from.getX()) + Math.abs(pos.getY() - from.getY()) + Math.abs(pos.getZ() - from.getZ()) > 1
+               || !allowed.test(pos) || !standable.test(pos)) continue;
+         double candidate = pos.getSquaredDistance(from);
+         if (candidate < distance) { best = pos.toImmutable(); distance = candidate; }
+      }
+      return best;
    }
 
    public long beginTaskUtterance() { return this.ownerTasks.beginUtterance(); }
