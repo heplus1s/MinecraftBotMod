@@ -102,6 +102,16 @@ public final class LandAuthority {
       return var3.known && (var3.owner == null || var3.owner.equals(var1));
    }
 
+   /** Project air travel rejects positive evidence of foreign ownership, including when combat is unavailable. */
+   static boolean hasForeignTitle(ServerWorld world, UUID employer, BlockPos pos) {
+      var title = title(world, pos);
+      return hasForeignTitle(title.known(), title.owner(), employer);
+   }
+
+   static boolean hasForeignTitle(boolean known, UUID owner, UUID employer) {
+      return known && owner != null && !owner.equals(employer);
+   }
+
    public static boolean mayActAutonomously(ServerWorld var0, UUID var1, BlockPos var2) {
       return mayEnterCombat(var0, var1, var2) && mayWorkAsOwner(var0, var1, var2);
    }

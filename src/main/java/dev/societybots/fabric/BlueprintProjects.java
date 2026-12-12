@@ -23,6 +23,7 @@ import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.Map.Entry;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.Predicate;
 import net.minecraft.block.BedBlock;
 import net.minecraft.block.BlockState;
@@ -1104,8 +1105,8 @@ public final class BlueprintProjects extends PersistentState {
          () -> scope(world,p) && LightUnitEconomy.ownedBy(world.getServer(),worker,p.crewOwner),
          pos -> permit(world,p).test(pos) && (!p.hosted||ContractCompanions.allows(world,worker,pos)),
          pos -> WalkTerrain.loaded(world,pos) && !TerritoryTransferCleanup.fenced(world,p.employer,pos)
-            && LandAuthority.mayEnterCombat(world,p.employer,pos) && !LiveWars.workSealed(world,pos)
-            && world.getBlockState(pos).isAir()))return true;return false;
+            && !LiveWars.workSealed(world,pos) && world.getBlockState(pos).isAir()
+            && !LandAuthority.hasForeignTitle(world,p.employer,pos)))return true;return false;
    }
 
    /** Travel through project air does not grant permission to place, break or open containers. */
@@ -1124,6 +1125,30 @@ public final class BlueprintProjects extends PersistentState {
    public static boolean isBox(ServerWorld var0, BlueprintProjects.Task var1) {
       BlueprintProjects.Project var2 = get(var0).projects.get(var1.project());
       return var2 != null && (var2.warehouse.equals(var1.pos()) || var2.staging.equals(var1.pos()));
+   }
+
+   /** A builder returning unusable cargo must be able to free its hand beside staging. */
+   public static boolean recoverDelivery(ServerWorld world, LightUnitEntity worker, UUID owner, Task task, ItemStack carried) {
+      var project = get(world).projects.get(task.project());
+      return recoverDelivery(project, worker.unitId(), owner, task,
+         () -> scope(world, project) && worker.isAlive() && !carried.isEmpty()
+            && task.pos().isWithinDistance(worker.getPos(), 3.2),
+         () -> project.warehouse.isWithinDistance(worker.getPos(), 3.2)
+            && (!project.autonomous || VillageSettlements.ownedStore(world, project.employer, project.warehouse))
+               ? LightWork.put(world, project.warehouse, permit(world, project), carried) : 0,
+         () -> {
+            if (worker.dropStack(carried.copy()) == null) return false;
+            carried.setCount(0);
+            return true;
+         });
+   }
+
+   static boolean recoverDelivery(Project project, UUID worker, UUID owner, Task task, BooleanSupplier ready,
+                                  IntSupplier warehousePut, BooleanSupplier drop) {
+      return project != null && Boolean.FALSE.equals(project.crew.get(worker))
+         && Objects.equals(owner, project.crewOwner) && task.project().equals(project.id)
+         && task.deliver() && task.pos().equals(project.staging) && ready.getAsBoolean()
+         && (warehousePut.getAsInt() > 0 || drop.getAsBoolean());
    }
 
    public static boolean act(ServerWorld var0, LightUnitEntity var1, UUID var2, BlueprintProjects.Task var3, ItemStack var4) {

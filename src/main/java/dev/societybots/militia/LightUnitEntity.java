@@ -862,7 +862,8 @@ public final class LightUnitEntity extends VillagerEntity {
                            this.blueprintBlocked = 0;
                         }
                      }
-                  } else if (!var4.isEmpty() && BlueprintProjects.act(var1, this, var2, var6, var4)) {
+                  } else if (!var4.isEmpty() && (BlueprintProjects.act(var1, this, var2, var6, var4)
+                     || var6.deliver() && BlueprintProjects.recoverDelivery(var1, this, var2, var6, var4))) {
                      if (var4.isEmpty()) {
                         this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
                         this.carrying = false;

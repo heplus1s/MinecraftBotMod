@@ -29,7 +29,32 @@ class BlueprintTraversalTest {
     }
 
     private boolean traverse(BlueprintProjects.Project project, UUID worker, BlockPos point) {
-        return BlueprintProjects.mayTraverse(project, worker, point, () -> true, DENIED, AIR);
+        return traverse(project, worker, point, true, null);
+    }
+
+    private boolean traverse(BlueprintProjects.Project project, UUID worker, BlockPos point, boolean known, UUID owner) {
+        return BlueprintProjects.mayTraverse(project, worker, point, () -> true, DENIED,
+            pos -> !LandAuthority.hasForeignTitle(known, owner, project.employer));
+    }
+
+    @Test void unknownTitleAirAllowsBothFeetAndHeadAlongTheLiveStagingCorridor() {
+        var project = project();
+        for (var worker : List.of(BUILDER, HAULER))
+            for (var point : List.of(STAGING.east(), BETWEEN, BETWEEN.up(), WALL.up())) {
+                assertTrue(traverse(project, worker, point, false, null));
+                assertTrue(traverse(project, worker, point, false, UUID.randomUUID()),
+                    "an unknown title is not evidence of foreign ownership");
+            }
+    }
+
+    @Test void knownForeignAirIsDeniedWhileUnclaimedAndEmployerAirAllowTravel() {
+        var project = project();
+        UUID foreign = UUID.randomUUID();
+        for (var point : List.of(BETWEEN, BETWEEN.up())) {
+            assertFalse(traverse(project, BUILDER, point, true, foreign));
+            assertTrue(traverse(project, BUILDER, point, true, null));
+            assertTrue(traverse(project, BUILDER, point, true, project.employer));
+        }
     }
 
     @Test void crewCanCrossUnclaimedAirBetweenStagingAndIncompleteWall() {
@@ -102,8 +127,12 @@ class BlueprintTraversalTest {
     }
 
     @Test void liveAdapterRetainsScopeOwnershipTitleFenceAndAirChecks() throws Exception {
+        assertFalse(Stage3WiringTest.calls("fabric/BlueprintProjects", "mayTraverse").stream()
+            .anyMatch(call -> call.name.equals("mayEnterCombat")),
+            "unknown title must not block project air through the combat policy");
         Stage3WiringTest.requires("fabric/BlueprintProjects", "mayTraverse", "scope", "ownedBy", "permit", "allows",
-            "loaded", "fenced", "mayEnterCombat", "workSealed", "getBlockState", "isAir");
+            "loaded", "fenced", "hasForeignTitle", "workSealed", "getBlockState", "isAir");
+        Stage3WiringTest.requires("fabric/LandAuthority", "hasForeignTitle", "title", "known", "owner");
         Stage3WiringTest.requires("fabric/BlueprintProjects", "permit", "fenced", "mayDoExplicitWork", "mayBuild");
         Stage3WiringTest.requires("fabric/LandAuthority", "mayTraverseLight", "loaded", "mayTraverse");
         Stage3WiringTest.requires("militia/LightUnitEntity", "blueprintCorridor", "loadedCorridor", "movementPermitted");
