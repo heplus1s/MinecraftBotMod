@@ -41,14 +41,18 @@ public final class LayeredWorkQueue {
         int lo=0,hi=shards.size()-1;
         while(lo<hi) { int mid=(lo+hi)/2;if(shards.get(mid).to()<=index) lo=mid+1;else hi=mid; }return lo;
     }
-    /** At most one shard's cells per call, with rotation to prevent a blocked shard starving its peers. */
+    /** First unfinished shard's cells, followed by a rotating same-layer peer to prevent starvation. */
     public List<Integer> candidates() {
         int first=first(); if(first>=size) return List.of();
         int firstShard=findShard(first), end=firstShard+1;
         while(end<shards.size() && shards.get(end).layer()==shards.get(firstShard).layer()) end++;
-        int selected=firstShard+Math.floorMod(cursor++,end-firstShard);
-        var s=shards.get(selected); var indexes=new ArrayList<Integer>();
-        for(int i=done.nextClearBit(s.from());i<s.to();i=done.nextClearBit(i+1)) indexes.add(i);
+        var indexes=new ArrayList<Integer>(); var primary=shards.get(firstShard);
+        for(int i=done.nextClearBit(primary.from());i<primary.to();i=done.nextClearBit(i+1)) indexes.add(i);
+        if(end-firstShard>1) {
+            int selected=firstShard+1+Math.floorMod(cursor++,end-firstShard-1);
+            var s=shards.get(selected);
+            for(int i=done.nextClearBit(s.from());i<s.to();i=done.nextClearBit(i+1)) indexes.add(i);
+        }
         return indexes;
     }
 }
