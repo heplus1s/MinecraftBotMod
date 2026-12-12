@@ -131,7 +131,7 @@ public final class RegionalWorks extends PersistentState {
   var candidates=j.plan.queue().candidates();
   if(r.index>=0&&j.plan.queue().ready(r.index)) candidates=List.of(r.index);
   for(int index:candidates) {
-   var p=block(j.plan.point(index));if(!allowed(w,j,p))return null;
+   var p=block(j.plan.point(index));if(!allowed(w,j,p))continue;
    var s=w.getBlockState(p);
    String kind=Registries.BLOCK.getId(s.getBlock()).toString();
    if(s.isAir()||!j.plan.whitelist().isEmpty()&&!j.plan.whitelist().contains(kind)){j.plan.queue().complete(index);markDirty();continue;}
@@ -153,9 +153,32 @@ public final class RegionalWorks extends PersistentState {
   return !(w.getBlockState(p.up()).getBlock() instanceof FallingBlock)&&!p.equals(actor.getBlockPos().down());
  }
  private static boolean visible(ServerWorld w,Entity actor,BlockPos point) {
-  if(!point.isWithinDistance(actor.getEyePos(),4.5))return false;
-  var hit=w.raycast(new net.minecraft.world.RaycastContext(actor.getEyePos(),Vec3d.ofCenter(point),net.minecraft.world.RaycastContext.ShapeType.OUTLINE,net.minecraft.world.RaycastContext.FluidHandling.ANY,actor));
+  return visible(w,actor,actor.getEyePos(),point);
+ }
+ private static boolean visible(ServerWorld w,Entity actor,Vec3d eye,BlockPos point) {
+  if(!point.isWithinDistance(eye,4.5))return false;
+  var hit=w.raycast(new net.minecraft.world.RaycastContext(eye,Vec3d.ofCenter(point),net.minecraft.world.RaycastContext.ShapeType.OUTLINE,net.minecraft.world.RaycastContext.FluidHandling.ANY,actor));
   return hit.getType()==net.minecraft.util.hit.HitResult.Type.BLOCK&&hit.getBlockPos().equals(point);
+ }
+ private static BlockPos digFooting(ServerWorld w,Job j,BlockPos target,Entity actor) {
+  return digFooting(target,actor.getPos(),feet->{
+   if(!WalkTerrain.standable(w,feet)||!allowed(w,j,feet)||!allowed(w,j,feet.up())||!allowed(w,j,feet.down()))return false;
+   double floor=WalkTerrain.floorY(w,feet),half=actor.getWidth()/2.0;
+   var body=new Box(feet.getX()+.5-half,floor,feet.getZ()+.5-half,feet.getX()+.5+half,floor+actor.getHeight(),feet.getZ()+.5+half);
+   var eye=new Vec3d(feet.getX()+.5,floor+actor.getEyeY()-actor.getY(),feet.getZ()+.5);
+   return !body.intersects(new Box(target).stretch(0,2,0))&&w.getOtherEntities(actor,body,Entity::isAlive).isEmpty()&&visible(w,actor,eye,target);
+  });
+ }
+ /** Bounded interaction stands, preferring face neighbors; never stand over the block being dug. */
+ static BlockPos digFooting(BlockPos target,Vec3d actor,Predicate<BlockPos> usable) {
+  BlockPos best=null;int horizontal=Integer.MAX_VALUE;double distance=Double.POSITIVE_INFINITY;
+  for(var feet:BlockPos.iterate(target.add(-3,-2,-3),target.add(3,3,3))) {
+   int dx=feet.getX()-target.getX(),dz=feet.getZ()-target.getZ(),offset=dx*dx+dz*dz;
+   if(offset==0||offset>horizontal||!usable.test(feet))continue;
+   double candidate=feet.getSquaredDistance(actor);
+   if(offset<horizontal||candidate<distance){best=feet.toImmutable();horizontal=offset;distance=candidate;}
+  }
+  return best;
  }
  private static int toolSlot(Inventory inv,BlockState s) {
   for(int i=0;i<Math.min(36,inv.size());i++) {var stack=inv.getStack(i);if(stack.getItem() instanceof PickaxeItem&&(!s.isToolRequired()||stack.isSuitableFor(s))&&(!stack.isDamageable()||stack.getDamage()<stack.getMaxDamage()-1))return i;}return -1;
@@ -186,7 +209,7 @@ public final class RegionalWorks extends PersistentState {
    ItemStack stock=LightWork.take(w,j.supply,n->allowed(w,j,n),s->seal?s.isOf(Items.COBBLESTONE)&&!s.hasNbt():s.getItem() instanceof PickaxeItem&&(!w.getBlockState(p).isToolRequired()||s.isSuitableFor(w.getBlockState(p))),seal?16:1);
    if(!stock.isEmpty()){bot.getInventory().insertStack(stock);if(!stock.isEmpty())LightWork.put(w,j.supply,n->allowed(w,j,n),stock);}return;
   }
-  if(!walk(bot,r,p))return;
+  if(seal){if(!walk(bot,r,p))return;}else if(!walkDig(w,j,bot,r,p))return;
   LiveWork.equip(bot,slot);var held=bot.getMainHandStack();
   if(seal){seal(w,j,p,held,bot);return;}
   var s=w.getBlockState(p);if(!safeDig(w,j,p,bot)||!j.plan.queue().ready(r.index)||s.isToolRequired()&&!held.isSuitableFor(s)){r.progress=0;return;}
@@ -197,6 +220,14 @@ public final class RegionalWorks extends PersistentState {
   if(target.isWithinDistance(bot.getEyePos(),3.5)) {if(r.walk!=null)r.walk.stop();r.walk=null;return true;}
   if(r.walk==null||!target.equals(r.target)){if(r.walk!=null)r.walk.stop();r.walk=WorkWalk.toInteraction(bot,target).orElse(null);r.target=target;}
   if(r.walk!=null&&r.walk.tick()!=WorkWalk.Result.MOVING){r.walk.stop();r.walk=null;}return false;
+ }
+ private static boolean walkDig(ServerWorld w,Job j,ServerPlayerEntity bot,Runtime r,BlockPos target) {
+  var feet=digFooting(w,j,target,bot);
+  if(feet==null){if(r.walk!=null)r.walk.stop();r.walk=null;r.progress=0;return false;}
+  if(r.walk==null||!feet.equals(r.target)){if(r.walk!=null)r.walk.stop();r.walk=WorkWalk.toExactPoint(bot,feet,.18).orElse(null);r.target=feet;}
+  if(r.walk==null)return false;
+  var result=r.walk.tick();if(result==WorkWalk.Result.MOVING)return false;
+  r.walk.stop();r.walk=null;return result==WorkWalk.Result.REACHED;
  }
  private void seal(ServerWorld w,Job j,BlockPos p,ItemStack stack,Entity actor) {
   if(!allowed(w,j,p)||!j.seals.contains(p))return;
@@ -219,7 +250,11 @@ public final class RegionalWorks extends PersistentState {
   }
   var p=state.next(w,j,light.unitId());if(p==null)return true;boolean seal=j.seals.contains(p);var tools=light.engineeringSupplies();int slot=seal?sealSlot(tools):toolSlot(tools,w.getBlockState(p));
   if(slot<0){if(light.engineeringApproach(w,j.supply)) {var stock=LightWork.take(w,j.supply,n->allowed(w,j,n),s->seal?s.isOf(Items.COBBLESTONE)&&!s.hasNbt():s.getItem() instanceof PickaxeItem&&(!w.getBlockState(p).isToolRequired()||s.isSuitableFor(w.getBlockState(p))),seal?16:1);var remainder=tools.addStack(stock);if(!remainder.isEmpty())LightWork.put(w,j.supply,n->allowed(w,j,n),remainder);}return true;}
-  if(!light.engineeringApproach(w,p))return true;var tool=tools.getStack(slot);
+  if(seal){if(!light.engineeringApproach(w,p))return true;}else{
+   var feet=digFooting(w,j,p,light);if(feet==null){runtime.progress=0;light.engineeringPause();return true;}
+   if(!light.engineeringApproachFooting(w,feet))return true;
+  }
+  var tool=tools.getStack(slot);
   if(seal){state.seal(w,j,p,tool,light);return true;}
   var r=j.live.get(light.unitId());var s=w.getBlockState(p);
   if(!safeDig(w,j,p,light)||!j.plan.queue().ready(r.index)||s.isToolRequired()&&!tool.isSuitableFor(s)){r.progress=0;return true;}

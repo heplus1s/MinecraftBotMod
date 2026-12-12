@@ -740,6 +740,28 @@ public final class LightUnitEntity extends VillagerEntity {
       this.state=WorkerWork.State.WORKING;
       return this.projectApproach(world,point);
    }
+   /** Excavation needs to leave the dig column, even inside the usual interaction radius. */
+   public boolean engineeringApproachFooting(ServerWorld world,BlockPos feet) {
+      if(!this.engineeringReady())return false;
+      if(!WalkTerrain.standable(world,feet)||!this.movementPermitted(world,feet)||!this.movementPermitted(world,feet.up())
+            ||!this.blueprintCorridor(world,feet)){this.pause(WorkerWork.State.UNAVAILABLE);return false;}
+      this.state=WorkerWork.State.WORKING;
+      if(!feet.isWithinDistance(this.getPos(),3.0)){this.projectApproach(world,feet);return false;}
+      double floor=WalkTerrain.floorY(world,feet);
+      if(Math.hypot(this.getX()-feet.getX()-.5,this.getZ()-feet.getZ()-.5)<=.18&&Math.abs(this.getY()-floor)<=.6){this.stopWalking();return true;}
+      if(this.backupGoal!=null)return false;
+      if(this.pathGoal!=null&&!feet.equals(this.pathGoal))this.stopWalking();
+      // Navigation can finish near a cell edge. Align within the checked foot/head column.
+      if(BlockPos.ofFloored(this.getX(),this.getY()+.5,this.getZ()).equals(feet)){
+         this.getNavigation().stop();this.getMoveControl().moveTo(feet.getX()+.5,floor,feet.getZ()+.5,1.0);return false;
+      }
+      if(this.getNavigation().isIdle()&&this.age>=this.nextPath&&WorkerLand.pathBudget(world)){
+         this.nextPath=this.age+20;
+         var path=this.walkPath(world,java.util.Set.of(feet));
+         if(this.safeNavigationPath(world,path)){this.pathGoal=feet.toImmutable();this.startWalking(path,1.0);}
+      }
+      return false;
+   }
    public void engineeringSpent() { this.spend(); }
    public void engineeringPause() { this.pause(WorkerWork.State.BLOCKED); }
 

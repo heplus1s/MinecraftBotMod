@@ -35,6 +35,7 @@ final class WorkWalk {
    private final HorseEntity horse;
    private final boolean point;
    private boolean tolerantPoint;
+   private double pointRadius = 0.48;
    private final Vec3d targetFace;
    private final Direction targetSide;
    private final CarpetMotion motion;
@@ -190,12 +191,18 @@ final class WorkWalk {
    }
 
    static Optional<WorkWalk> toExactPoint(ServerPlayerEntity bot, BlockPos target) {
+      return toExactPoint(bot, target, 0.48);
+   }
+
+   static Optional<WorkWalk> toExactPoint(ServerPlayerEntity bot, BlockPos target, double radius) {
+      if (!(radius > 0 && radius <= 0.48)) throw new IllegalArgumentException("point radius");
       if (!SocietyBotsMod.isRegisteredOrdinary(bot) || !standable(bot, target)
             || !standable(bot, standingCell(bot)) || !travelRange(bot, target))
          return Optional.empty();
       return CarpetMotion.open(bot).map(motion -> {
          WorkWalk walk = new WorkWalk(bot, target, motion, Set.of(node(target).pos()), true, null);
          walk.tolerantPoint = false;
+         walk.pointRadius = radius;
          return walk;
       });
    }
@@ -330,8 +337,8 @@ final class WorkWalk {
       }
       if (this.point
             ? (this.tolerantPoint ? arrived(current, this.target)
-               : this.supportsMove(this.target) && WorkProgress.near(this.mover().getX(), this.mover().getY(), this.mover().getZ(),
-                  this.target.getX() + 0.5, WalkTerrain.floorY(this.world, this.target), this.target.getZ() + 0.5))
+               : this.supportsMove(this.target) && pointNear(position,
+                  new Vec3d(this.target.getX() + 0.5, WalkTerrain.floorY(this.world, this.target), this.target.getZ() + 0.5), this.pointRadius))
             : (this.targetFace == null ? reachable(this.bot, this.target)
                : visibleFace(this.bot, this.target, this.targetFace, this.targetSide) != null)) {
          this.reason = "arrived";
@@ -343,7 +350,7 @@ final class WorkWalk {
          if (state == Routes.State.SEARCHING) { this.reason = "planning"; return Result.MOVING; }
          if (state != Routes.State.FOUND) return this.recover(state.name().toLowerCase(java.util.Locale.ROOT), false);
          this.steps = this.route.path();
-         this.next = !this.point && this.steps.size() == 1 ? 0 : 1;
+         this.next = this.steps.size() == 1 && (!this.point || !this.tolerantPoint) ? 0 : 1;
          this.movingSince = now;
       }
       if (this.next >= this.steps.size()) {
@@ -368,12 +375,17 @@ final class WorkWalk {
       denied = previous.equals(destination) ? null : WalkTerrain.stepFailure(this.world, previous, destination);
       if (denied != null) { this.rememberFailure(denied); return this.recover(denied.gate(), false); }
       Vec3d heading = new Vec3d(destination.getX() + 0.5, WalkTerrain.floorY(this.world, destination), destination.getZ() + 0.5);
-      if (WorkProgress.near(position.x, position.y, position.z, heading.x, heading.y, heading.z)) {
+      double radius = this.point && !this.tolerantPoint && !this.intermediate && !this.detouring && destination.equals(this.target) ? this.pointRadius : 0.48;
+      if (pointNear(position, heading, radius)) {
          this.motion.stop(); this.next++; this.movingSince = now;
          return Result.MOVING;
       }
       this.reason = this.detouring ? "unstick_backup" : this.intermediate ? "walking_segment" : "walking";
       return this.motion.move(position, heading) ? Result.MOVING : this.recover("motion_unavailable", false);
+   }
+
+   static boolean pointNear(Vec3d position, Vec3d heading, double radius) {
+      return Math.hypot(position.x-heading.x,position.z-heading.z)<=radius && Math.abs(position.y-heading.y)<=0.6;
    }
 
    private Result recover(String cause, boolean force) {

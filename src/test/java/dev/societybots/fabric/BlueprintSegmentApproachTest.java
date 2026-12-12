@@ -170,6 +170,58 @@ public class BlueprintSegmentApproachTest {
         assertEquals(1, TERRAIN.get().routeBlocked);
     }
 
+    private boolean footing(BlockPos goal) throws Exception {
+        return (boolean) worker.getClass().getMethod("engineeringApproachFooting", ServerWorld.class, BlockPos.class)
+            .invoke(worker, null, goal);
+    }
+
+    @Test void excavationMovesOffItsOwnDigColumnInsideThreeBlockInteractionRadius() throws Exception {
+        worker.position = new Vec3d(.5, 90, .5);
+        BlockPos from = worker.getBlockPos(), goal = from.east();
+        TERRAIN.get().stands.addAll(Set.of(from, goal));
+        assertFalse(footing(goal), "standing on the dig block must request physical movement");
+        assertNotNull(worker.navigation.path);
+        assertEquals(goal, worker.navigation.path.getTarget());
+        assertEquals(goal, worker.pathGoal);
+        worker.position = new Vec3d(1.5, 90, .5);
+        assertTrue(footing(goal));
+        assertTrue(worker.stops > 0);
+    }
+
+    @Test void excavationAlignsWithinFootingInsteadOfStoppingWithBodyOverDigCell() throws Exception {
+        BlockPos goal = new BlockPos(1, 90, 0);
+        TERRAIN.get().stands.add(goal);
+        worker.position = new Vec3d(1.05, 90, .5);
+        assertFalse(footing(goal));
+        assertEquals(new Vec3d(1.5, 90, .5), worker.alignment.heading);
+        worker.position = new Vec3d(1.35, 90, .5);
+        assertTrue(footing(goal));
+    }
+
+    @Test void excavationFootingRejectsMissingSupportDeniedHeadAndUnloadedCells() throws Exception {
+        worker.position = new Vec3d(.5, 90, .5);
+        BlockPos goal = worker.getBlockPos().east();
+        assertFalse(footing(goal));
+        assertEquals(WorkerWork.State.UNAVAILABLE, worker.lastPause);
+        TERRAIN.get().stands.add(goal);
+        TERRAIN.get().denied.add(goal.up());
+        assertFalse(footing(goal));
+        TERRAIN.get().denied.clear();
+        TERRAIN.get().unloaded.add(goal.down());
+        assertFalse(footing(goal));
+        assertNull(worker.navigation.path);
+        assertNull(worker.alignment.heading);
+    }
+
+    @Test void distantExcavationFootingKeepsExistingSegmentedApproach() throws Exception {
+        worker.position = new Vec3d(.5, 90, .5);
+        BlockPos goal = new BlockPos(32, 90, 0);
+        TERRAIN.get().stands.add(goal);
+        assertFalse(footing(goal));
+        assertEquals(new BlockPos(8, 90, 0), worker.requested);
+        assertNull(worker.navigation.path);
+    }
+
     public static class WorkerFixture {
         public int blueprintBlocked;
         public BlockPos projectApproachGoal, projectWaypoint;
@@ -178,6 +230,11 @@ public class BlueprintSegmentApproachTest {
         public BlockPos requested;
         public boolean blocked;
         public int stops;
+        public int age, nextPath;
+        public BlockPos pathGoal, backupGoal;
+        public WorkerWork.State state, lastPause;
+        public final FixtureNavigation navigation = new FixtureNavigation();
+        public final FixtureMoveControl alignment = new FixtureMoveControl();
         public Vec3d getPos() { return position; }
         public BlockPos getBlockPos() { return BlockPos.ofFloored(position); }
         public double getX() { return position.x; }
@@ -188,9 +245,24 @@ public class BlueprintSegmentApproachTest {
             return WorkProgress.arrived(from.getX(), from.getY(), from.getZ(), p.getX(), p.getY(), p.getZ());
         }
         public boolean nearOrWalk(ServerWorld world, BlockPos p, double range) { requested = p; return near(p); }
-        public void stopWalking() { stops++; }
-        public void pause(WorkerWork.State state) { assertEquals(WorkerWork.State.BLOCKED, state); blocked = true; }
+        public void stopWalking() { stops++; navigation.stop(); }
+        public void pause(WorkerWork.State state) { lastPause = state; blocked = state == WorkerWork.State.BLOCKED; }
         public boolean movementPermitted(ServerWorld world, BlockPos p) { return !TERRAIN.get().denied.contains(p); }
+        public boolean engineeringReady() { return true; }
+        public boolean blueprintCorridor(ServerWorld world, BlockPos p) { return true; }
+        public FixtureNavigation getNavigation() { return navigation; }
+        public FixtureMoveControl getMoveControl() { return alignment; }
+        public void startWalking(Path path, double speed) { navigation.path = path; }
+    }
+
+    public static class FixtureNavigation {
+        public Path path;
+        public boolean isIdle() { return path == null; }
+        public void stop() { path = null; }
+    }
+    public static class FixtureMoveControl {
+        public Vec3d heading;
+        public void moveTo(double x, double y, double z, double speed) { heading = new Vec3d(x, y, z); }
     }
 
     private static class Terrain {
@@ -207,6 +279,8 @@ public class BlueprintSegmentApproachTest {
             return standable(world, from) && standable(world, to) && Math.abs(from.getY() - to.getY()) <= 1;
         }
         public static void routeBlocked(ServerWorld world, BlueprintProjects.Task task) { TERRAIN.get().routeBlocked++; }
+        public static double floorY(ServerWorld world, BlockPos p) { return p.getY(); }
+        public static boolean pathBudget(ServerWorld world) { return true; }
     }
 
     // Transplant compiled methods, not copied algorithms: only entity/server queries are replaced.
@@ -223,7 +297,7 @@ public class BlueprintSegmentApproachTest {
         constructor.visitInsn(Opcodes.RETURN);
         live.methods.add(constructor);
         for (MethodNode method : source.methods)
-            if (Set.of("projectApproach", "segmentGoal", "walkStart", "walkPath").contains(method.name)
+            if (Set.of("projectApproach", "segmentGoal", "walkStart", "walkPath", "engineeringApproachFooting", "safeNavigationPath").contains(method.name)
                     || method.name.startsWith("lambda$walkPath$")) live.methods.add(method);
         live.methods.add(approachBranch(source));
         String view = live.methods.stream().filter(m -> m.name.equals("walkPath"))
@@ -233,7 +307,10 @@ public class BlueprintSegmentApproachTest {
         ClassNode graph = InstructionRouteAssertions.type(view.substring("dev/societybots/".length()));
         var names = Map.of(LIGHT, LIVE, view, LIVE + "$View",
             "dev/societybots/fabric/WalkTerrain", Type.getInternalName(FixtureTerrain.class),
-            "dev/societybots/fabric/BlueprintProjects", Type.getInternalName(FixtureTerrain.class));
+            "dev/societybots/fabric/BlueprintProjects", Type.getInternalName(FixtureTerrain.class),
+            "dev/societybots/militia/WorkerLand", Type.getInternalName(FixtureTerrain.class),
+            "net/minecraft/entity/ai/pathing/EntityNavigation", Type.getInternalName(FixtureNavigation.class),
+            "net/minecraft/entity/ai/control/MoveControl", Type.getInternalName(FixtureMoveControl.class));
         var loader = new ClassLoader(BlueprintSegmentApproachTest.class.getClassLoader()) {
             Class<?> define(ClassNode node) {
                 remap(node, names);
