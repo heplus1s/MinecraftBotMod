@@ -80,6 +80,7 @@ class LordResidenceTest {
                 dynamicTest("claim without ownerName accessor remains UUID-only", () -> new Shelter().legacyClaim()),
                 dynamicTest("name match on one chunk cannot qualify a foreign bed half", () -> new Shelter().splitClaim()),
                 dynamicTest("name match still requires a bed and a valid epoch", () -> new Shelter().nameWithoutBed()),
+                dynamicTest("a bedless name-matched claim permits the hosted plains house", () -> new Shelter().houseSite()),
                 dynamicTest("unowned focus cannot register", () -> new Shelter().unowned()),
                 dynamicTest("foreign half across chunk boundary fails", () -> new Shelter().crossBorder()),
                 dynamicTest("no bed or incomplete bed fails", () -> new Shelter().noBed()),
@@ -180,6 +181,28 @@ class LordResidenceTest {
             assertFalse(result.success());
             assertTrue(result.message().contains("完整的床"), result.message());
             assertFalse(state.isDirty());
+        }
+
+        void houseSite() throws Exception {
+            var world = new LandAuthorityTest.World();
+            var origin = LandAuthorityTest.ORIGIN;
+            LandApi.claim(DIMENSION, 12, 7, LandAuthorityTest.STORED, "Testhost");
+            blocks.clear();
+            var result = state.verifyResidence(claimSite("Testhost", () -> false), world.getUuid(), origin, 0);
+            assertTrue(result.message().contains("完整的床"), result.message());
+
+            String id = "plains_house";
+            try (var input = getClass().getResourceAsStream("/data/minecraft/structures/village/plains/houses/plains_small_house_1.nbt")) {
+                var house = BlueprintCatalog.read(id, "平原民居", input);
+                var catalog = Map.of(id, house);
+                var modules = List.of(new BlueprintCatalog.Module(id, 0, 0, 0, 0, "original"));
+                var cells = BlueprintProjects.compile(catalog, modules, origin, world::allowed);
+                assertFalse(cells.isEmpty());
+                LandApi.claim(DIMENSION, 12, 7, LandAuthorityTest.STORED, "Other");
+                var denied = assertThrows(IllegalArgumentException.class,
+                        () -> BlueprintProjects.compile(catalog, modules, origin, world::allowed));
+                assertEquals("地块未加载或超出雇主领地：200, 90, 120", denied.getMessage());
+            }
         }
 
         void build(BlockPos base) {

@@ -126,9 +126,38 @@ public final class LandAuthority {
       return mayEnterCombat(var0, var1, var2) && mayWorkAsOwner(var0, var1, var2);
    }
 
-   public static boolean mayDoExplicitWork(ServerWorld var0, UUID var1, BlockPos var2) {
-      ServerPlayerEntity var3 = var0 != null && var1 != null ? var0.getServer().getPlayerManager().getPlayer(var1) : null;
-      return LiveHiring.human(var3) && var3.getServerWorld() == var0 && mayActAutonomously(var0, var1, var2);
+   public static boolean mayDoExplicitWork(ServerWorld world, UUID employer, BlockPos pos) {
+      return explicitWorkTitle(world, employer, pos) != null;
+   }
+
+   private static Title explicitWorkTitle(ServerWorld world, UUID employer, BlockPos pos) {
+      if (world == null || employer == null || pos == null) return null;
+      MinecraftServer server = world.getServer();
+      if (server == null || !server.isOnThread()) return null;
+      ServerPlayerEntity player = server.getPlayerManager().getPlayer(employer);
+      if (!LiveHiring.human(player) || player.getServerWorld() != world) return null;
+
+      Title title = title(world, pos);
+      if (!title.known || TerritoryTransferCleanup.fenced(world, employer, pos)) return null;
+      UUID owner = title.owner == null ? employer : title.owner;
+      if (!owner.equals(employer) && (!title.matchesOwnerName(player.getGameProfile().getName())
+            || TerritoryTransferCleanup.fenced(world, owner, pos))) return null;
+      return mayWorkAsOwner(world, owner, pos) ? title : null;
+   }
+
+   /** LandMod grants one placement permit per worker for the entire box under one recorded owner. */
+   static UUID constructionPermitOwner(ServerWorld world, UUID employer, BlockPos min, BlockPos max) {
+      UUID owner = null;
+      for (int x = min.getX() >> 4; x <= (max.getX() >> 4); x++) {
+         for (int z = min.getZ() >> 4; z <= (max.getZ() >> 4); z++) {
+            BlockPos pos = new BlockPos(Math.max(x << 4, min.getX()), min.getY(), Math.max(z << 4, min.getZ()));
+            Title title = explicitWorkTitle(world, employer, pos);
+            if (title == null || title.owner == null) return null;
+            if (owner != null && !owner.equals(title.owner)) return null;
+            owner = title.owner;
+         }
+      }
+      return owner;
    }
 
    public static boolean mayPlacePublicRemains(ServerWorld var0, UUID var1, BlockPos var2) {
@@ -190,12 +219,15 @@ public final class LandAuthority {
       private static final Title UNKNOWN = new Title(false, null, null);
       private static final Title UNCLAIMED = new Title(true, null, null);
 
-      // Offline profiles can have a different UUID. Only residence may use the live human's exact name.
       boolean allowsResidence(UUID resident, BooleanSupplier ownerWork, Supplier<String> onlineHumanName) {
          if (!known || owner == null || resident == null) return false;
          if (owner.equals(resident)) return ownerWork.getAsBoolean();
-         String name = onlineHumanName.get();
-         if (name == null || name.isBlank()) return false;
+         return matchesOwnerName(onlineHumanName.get());
+      }
+
+      // Only residence and explicit work may resolve UUID drift from the live human's exact profile name.
+      private boolean matchesOwnerName(String name) {
+         if (name == null || name.isBlank() || claim == null) return false;
          try {
             return name.equals(claim.getClass().getMethod("ownerName").invoke(claim));
          } catch (LinkageError | RuntimeException | ReflectiveOperationException unavailable) {

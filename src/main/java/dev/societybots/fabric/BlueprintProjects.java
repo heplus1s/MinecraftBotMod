@@ -212,8 +212,11 @@ public final class BlueprintProjects extends PersistentState {
                worker -> ContractCompanions.allows(world,worker,min) && ContractCompanions.allows(world,worker,max)
                   && p.parcelRepresentatives.stream().filter(pos -> p.positions.containsKey(pos))
                      .allMatch(pos -> ContractCompanions.allows(world,worker,pos)),
-               worker -> ContractCompanions.grant(world.getServer(),world.getRegistryKey().getValue().toString(),p.expiresAtTick,
-                  permitId(p,worker),p.employer,worker,min,max));
+               worker -> {
+                  UUID landOwner = LandAuthority.constructionPermitOwner(world,p.employer,min,max);
+                  return landOwner != null && ContractCompanions.grant(world.getServer(),world.getRegistryKey().getValue().toString(),
+                     p.expiresAtTick,permitId(p,worker),landOwner,worker,min,max);
+               });
       }
       get(world).markDirty();
       if(!p.hostState.equals(p.loggedHostState)) { p.loggedHostState=p.hostState; ContractCompanions.log(p.escrow,p.hostState); }
