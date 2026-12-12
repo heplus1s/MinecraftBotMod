@@ -925,7 +925,8 @@ public final class LightUnitEntity extends VillagerEntity {
       }
       // Keep an active leg stable as the worker moves, then advance at its arrival tolerance.
       if (this.projectWaypoint == null || this.near(this.projectWaypoint)) this.projectWaypoint = this.segmentGoal(target);
-      this.nearOrWalk(world,this.projectWaypoint,26.0);return false;
+      this.nearOrWalk(world, this.projectWaypoint, 26.0, target);
+      return false;
    }
 
    private boolean blueprintCorridor(ServerWorld var1, BlockPos var2) {
@@ -1667,6 +1668,10 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean nearOrWalk(ServerWorld var1, BlockPos var2, double var3) {
+      return this.nearOrWalk(var1, var2, var3, null);
+   }
+
+   private boolean nearOrWalk(ServerWorld var1, BlockPos var2, double var3, BlockPos projectTarget) {
       if (this.backupGoal != null) return false;
       if (this.near(var2)) {
          this.stopWalking();
@@ -1686,9 +1691,18 @@ public final class LightUnitEntity extends VillagerEntity {
             this.pathGoal = var2;
             BlockPos segment = segmentGoal(var2);
             // All endpoints use safe stands, including containers and crops at soil height.
-            Path var5 = this.farmApproachPath(var1, segment, Math.min(64, var3));
-            if (var5 != null && this.safeNavigationPath(var1, var5)) {
-               this.startWalking(var5, 1.0);
+            var stands = this.approachStands(var1, segment, Math.min(64, var3));
+            Path path = this.farmApproachPath(var1, segment, stands);
+            // Only intermediate project legs can move. Charge a second search only if the first ran.
+            boolean detour = path == null && projectTarget != null && !var2.equals(projectTarget)
+               && (stands.isEmpty() || WorkerLand.pathBudget(var1));
+            if (detour) path = this.segmentDetourPath(var1, segment, projectTarget);
+            if (path != null && this.safeNavigationPath(var1, path)) {
+               if (detour) {
+                  this.projectWaypoint = path.getTarget();
+                  this.pathGoal = this.projectWaypoint;
+               }
+               this.startWalking(path, 1.0);
             } else if (this.movementWatchdog.failed(var2)) {
                this.unstick(var1, var2, "same_target_failed_twice");
             }
@@ -1699,6 +1713,10 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private Path farmApproachPath(ServerWorld world, BlockPos goal, double range) {
+      return this.farmApproachPath(world, goal, this.approachStands(world, goal, range));
+   }
+
+   private java.util.Set<BlockPos> approachStands(ServerWorld world, BlockPos goal, double range) {
       java.util.Set<BlockPos> stands = new java.util.HashSet<>();
       for (BlockPos p : BlockPos.iterate(goal.add(-1, -1, -1), goal.add(1, 1, 1))) {
          if (this.loadedCorridor(world, p, range) && WorkerLand.loaded(world, p)
@@ -1706,11 +1724,34 @@ public final class LightUnitEntity extends VillagerEntity {
             stands.add(p.toImmutable());
          }
       }
+      return stands;
+   }
+
+   private Path farmApproachPath(ServerWorld world, BlockPos goal, java.util.Set<BlockPos> stands) {
       Path path = stands.isEmpty() ? null : this.walkPath(world, stands);
       if (path == null || path.getEnd() == null) return null;
       var end = path.getEnd();
       return dev.societybots.core.WorkProgress.arrived(end.x, end.y, end.z, goal.getX(), goal.getY(), goal.getZ())
          ? path : null;
+   }
+
+   /** Search the two rings outside the normal approach in one bounded, multi-goal walk. */
+   private Path segmentDetourPath(ServerWorld world, BlockPos segment, BlockPos target) {
+      BlockPos from = this.getBlockPos();
+      double remaining = from.getSquaredDistance(target);
+      java.util.Set<BlockPos> stands = new java.util.HashSet<>();
+      for (int dx = -3; dx <= 3; dx++) for (int dz = -3; dz <= 3; dz++) {
+         if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) continue;
+         for (int dy = -1; dy <= 1; dy++) {
+            BlockPos p = segment.add(dx, dy, dz);
+            if (this.near(p) || p.getSquaredDistance(from) > WalkPlanning.SEGMENT_LENGTH * WalkPlanning.SEGMENT_LENGTH
+                  || p.getSquaredDistance(target) >= remaining || !WalkTerrain.standable(world, p)
+                  || !this.blueprintCorridor(world, p)) continue;
+            stands.add(p);
+            break; // One footing per column, at most 40 destinations for Routes.
+         }
+      }
+      return stands.isEmpty() ? null : this.walkPath(world, stands);
    }
 
    /** Same loaded-cell graph as WorkWalk; vanilla navigation only executes the resulting steps. */

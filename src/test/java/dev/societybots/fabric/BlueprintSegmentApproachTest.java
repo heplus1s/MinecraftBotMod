@@ -1,6 +1,8 @@
 package dev.societybots.fabric;
 
 import dev.societybots.InstructionRouteAssertions;
+import dev.societybots.core.MovementWatchdog;
+import dev.societybots.core.WalkPlanning;
 import dev.societybots.core.WorkProgress;
 import dev.societybots.militia.WorkerWork;
 import java.lang.reflect.Method;
@@ -45,9 +47,9 @@ public class BlueprintSegmentApproachTest {
         while (tick(goal)) {
             assertFalse(worker.blocked, "in-progress approach blocked at " + worker.position);
             assertEquals(0, TERRAIN.get().routeBlocked);
-            if (!Objects.equals(previousWaypoint, worker.requested)) {
+            if (!Objects.equals(previousWaypoint, worker.projectWaypoint)) {
                 legs++;
-                previousWaypoint = worker.requested;
+                previousWaypoint = worker.projectWaypoint;
             }
             // Two stationary checks between one-block movements, including at segment endpoints.
             if (++ticks % 3 == 0) worker.position = worker.position.add(1, 0, 0);
@@ -62,15 +64,100 @@ public class BlueprintSegmentApproachTest {
     @Test void activeLegStaysStableThenAdvancesInsideWaypointTolerance() throws Exception {
         BlockPos goal = new BlockPos(32, 90, 0);
         worker.position = new Vec3d(0.5, 90, 0.5);
+        for (int x = 0; x <= 16; x++) TERRAIN.get().stands.add(worker.getBlockPos().east(x));
         assertTrue(tick(goal));
-        assertEquals(new BlockPos(8, 90, 0), worker.requested);
+        assertEquals(new BlockPos(8, 90, 0), worker.projectWaypoint);
+        Path first = worker.navigation.path;
+        assertEquals(new BlockPos(7, 90, 0), first.getTarget(), "keep the normal +/-1 approach");
         worker.position = worker.position.add(3, 0, 0);
         assertTrue(tick(goal));
-        assertEquals(new BlockPos(8, 90, 0), worker.requested, "moving must not replace an active leg");
+        assertEquals(new BlockPos(8, 90, 0), worker.projectWaypoint, "moving must not replace an active leg");
+        assertSame(first, worker.navigation.path);
         worker.position = new Vec3d(7.5, 90, 0.5);
         assertTrue(tick(goal));
-        assertEquals(new BlockPos(15, 90, 0), worker.requested, "arrival within one advances immediately");
+        assertEquals(new BlockPos(15, 90, 0), worker.projectWaypoint, "arrival within one advances immediately");
         assertFalse(worker.blocked);
+    }
+
+    @Test void fortReturnWalksAroundPitAndReachesSupplyBarrelWithoutBlocking() throws Exception {
+        worker.position = new Vec3d(1484.573, 90, 1482.949);
+        BlockPos from = worker.getBlockPos(), barrel = new BlockPos(1506, 90, 1514);
+        BlockPos midpoint = new BlockPos(1489, 90, 1489);
+        assertEquals(midpoint, worker.getClass().getMethod("segmentGoal", BlockPos.class).invoke(worker, barrel));
+        for (int x = 1480; x <= 1508; x++) for (int z = 1480; z <= 1516; z++) {
+            boolean pit = x >= 1488 && x <= 1492 && z >= 1488 && z <= 1492;
+            TERRAIN.get().stands.add(new BlockPos(x, pit ? 87 : 90, z));
+        }
+        TERRAIN.get().stands.remove(barrel);
+        for (BlockPos p : BlockPos.iterate(midpoint.add(-1, -1, -1), midpoint.add(1, 1, 1)))
+            assertFalse(FixtureTerrain.standable(null, p));
+
+        int checks = 0;
+        while (tick(barrel)) {
+            assertEquals(0, TERRAIN.get().routeBlocked, "blocked at " + worker.position);
+            Path leg = worker.navigation.path;
+            if (checks == 0) {
+                assertNotNull(leg, "the empty midpoint neighborhood needs a reachable detour");
+                assertEquals(1, TERRAIN.get().pathRequests, "no graph search was spent on the pit");
+                assertEquals(leg.getTarget(), worker.projectWaypoint);
+                assertEquals(worker.projectWaypoint, worker.pathGoal);
+                assertFalse(worker.near(worker.projectWaypoint));
+                assertTrue(from.getSquaredDistance(worker.projectWaypoint) <= WalkPlanning.SEGMENT_LENGTH * WalkPlanning.SEGMENT_LENGTH);
+                assertTrue(barrel.getSquaredDistance(worker.projectWaypoint) < barrel.getSquaredDistance(from));
+            }
+            // Follow only the planner's actual steps, one per work check, including path cooldowns.
+            if (leg != null) {
+                if (leg.getCurrentNodeIndex() == 0) leg.next();
+                BlockPos next = leg.getNodePos(leg.getCurrentNodeIndex());
+                assertEquals(1, worker.getBlockPos().getManhattanDistance(next));
+                assertTrue(FixtureTerrain.standable(null, next));
+                worker.position = Vec3d.ofBottomCenter(next);
+                leg.next();
+                if (leg.isFinished()) worker.navigation.stop();
+            }
+            worker.age += 20;
+            assertTrue(++checks < 100, "the route must advance past the pit");
+        }
+        assertTrue(checks > 9);
+        assertTrue(barrel.isWithinDistance(worker.position, 3));
+        assertFalse(worker.blocked);
+    }
+
+    @Test void isolatedStandAtMidpointStillUsesReachableSideLane() throws Exception {
+        worker.position = new Vec3d(.5, 90, .5);
+        BlockPos from = worker.getBlockPos();
+        TERRAIN.get().stands.add(from.east(8)); // Standable island with no incoming step.
+        for (int z = 0; z <= 3; z++) TERRAIN.get().stands.add(from.north(z));
+        for (int x = 1; x <= 8; x++) TERRAIN.get().stands.add(from.north(3).east(x));
+        assertTrue(tick(from.east(32)));
+        assertNotNull(worker.navigation.path);
+        assertEquals(2, TERRAIN.get().pathRequests, "the failed primary search also consumes quota");
+        assertEquals(-3, worker.navigation.path.getTarget().getZ());
+        assertEquals(worker.navigation.path.getTarget(), worker.projectWaypoint);
+    }
+
+    @Test void detourRejectsDeniedHeadroomAndUnloadedSupport() throws Exception {
+        worker.position = new Vec3d(.5, 90, .5);
+        BlockPos from = worker.getBlockPos();
+        for (int x = 0; x <= 4; x++) TERRAIN.get().stands.add(from.east(x));
+        for (int z : new int[]{-1, 1}) {
+            TERRAIN.get().stands.add(from.east(4).south(z));
+            TERRAIN.get().stands.add(from.east(5).south(z));
+        }
+        TERRAIN.get().denied.add(from.east(5).north().up());
+        TERRAIN.get().unloaded.add(from.east(5).south().down());
+        assertTrue(tick(from.east(32)));
+        assertNull(worker.navigation.path);
+        assertEquals(from.east(8), worker.projectWaypoint);
+    }
+
+    @Test void detourDoesNotWidenTheFinalApproach() throws Exception {
+        worker.position = new Vec3d(.5, 90, .5);
+        BlockPos from = worker.getBlockPos(), target = from.east(8);
+        for (int x = 0; x <= 6; x++) TERRAIN.get().stands.add(from.east(x));
+        assertTrue(tick(target));
+        assertEquals(target, worker.projectWaypoint);
+        assertNull(worker.navigation.path, "a shortened intermediate leg cannot substitute for a final approach");
     }
 
     @Test void trueImmobilityStillRoutesBlockedOnNinthCheckEvenAfterProgress() throws Exception {
@@ -94,7 +181,7 @@ public class BlueprintSegmentApproachTest {
         worker.position = new Vec3d(0.5, 90, 0.5);
         assertTrue(tick(new BlockPos(32, 90, 0)));
         assertTrue(tick(new BlockPos(-32, 90, 0)));
-        assertEquals(new BlockPos(-8, 90, 0), worker.requested);
+        assertEquals(new BlockPos(-8, 90, 0), worker.projectWaypoint);
         assertFalse(worker.blocked);
     }
 
@@ -218,7 +305,7 @@ public class BlueprintSegmentApproachTest {
         BlockPos goal = new BlockPos(32, 90, 0);
         TERRAIN.get().stands.add(goal);
         assertFalse(footing(goal));
-        assertEquals(new BlockPos(8, 90, 0), worker.requested);
+        assertEquals(new BlockPos(8, 90, 0), worker.projectWaypoint);
         assertNull(worker.navigation.path);
     }
 
@@ -227,11 +314,11 @@ public class BlueprintSegmentApproachTest {
         public BlockPos projectApproachGoal, projectWaypoint;
         public double projectApproachDistance;
         public Vec3d position = Vec3d.ZERO;
-        public BlockPos requested;
         public boolean blocked;
         public int stops;
-        public int age, nextPath;
-        public BlockPos pathGoal, backupGoal;
+        public int age, nextPath, avoidGoalUntil;
+        public BlockPos pathGoal, backupGoal, failedPathGoal, idleGoal;
+        public final MovementWatchdog<BlockPos> movementWatchdog = new MovementWatchdog<>();
         public WorkerWork.State state, lastPause;
         public final FixtureNavigation navigation = new FixtureNavigation();
         public final FixtureMoveControl alignment = new FixtureMoveControl();
@@ -244,12 +331,13 @@ public class BlueprintSegmentApproachTest {
             BlockPos from = getBlockPos();
             return WorkProgress.arrived(from.getX(), from.getY(), from.getZ(), p.getX(), p.getY(), p.getZ());
         }
-        public boolean nearOrWalk(ServerWorld world, BlockPos p, double range) { requested = p; return near(p); }
-        public void stopWalking() { stops++; navigation.stop(); }
+        public void stopWalking() { stops++; navigation.stop(); pathGoal = null; }
         public void pause(WorkerWork.State state) { lastPause = state; blocked = state == WorkerWork.State.BLOCKED; }
         public boolean movementPermitted(ServerWorld world, BlockPos p) { return !TERRAIN.get().denied.contains(p); }
         public boolean engineeringReady() { return true; }
-        public boolean blueprintCorridor(ServerWorld world, BlockPos p) { return true; }
+        public boolean loadedCorridor(ServerWorld world, BlockPos p, double range) {
+            return FixtureTerrain.loaded(world, p) && p.isWithinDistance(position, range);
+        }
         public FixtureNavigation getNavigation() { return navigation; }
         public FixtureMoveControl getMoveControl() { return alignment; }
         public void startWalking(Path path, double speed) { navigation.path = path; }
@@ -267,7 +355,7 @@ public class BlueprintSegmentApproachTest {
 
     private static class Terrain {
         final Set<BlockPos> stands = new HashSet<>(), denied = new HashSet<>(), unloaded = new HashSet<>();
-        int routeBlocked;
+        int routeBlocked, pathRequests;
     }
 
     public static class FixtureTerrain {
@@ -275,12 +363,13 @@ public class BlueprintSegmentApproachTest {
         public static boolean standable(ServerWorld world, BlockPos p) {
             return loaded(world, p) && loaded(world, p.up()) && loaded(world, p.down()) && TERRAIN.get().stands.contains(p);
         }
+        public static boolean safeGround(ServerWorld world, BlockPos p) { return standable(world, p); }
         public static boolean stepClear(ServerWorld world, BlockPos from, BlockPos to) {
             return standable(world, from) && standable(world, to) && Math.abs(from.getY() - to.getY()) <= 1;
         }
         public static void routeBlocked(ServerWorld world, BlueprintProjects.Task task) { TERRAIN.get().routeBlocked++; }
         public static double floorY(ServerWorld world, BlockPos p) { return p.getY(); }
-        public static boolean pathBudget(ServerWorld world) { return true; }
+        public static boolean pathBudget(ServerWorld world) { TERRAIN.get().pathRequests++; return true; }
     }
 
     // Transplant compiled methods, not copied algorithms: only entity/server queries are replaced.
@@ -297,7 +386,9 @@ public class BlueprintSegmentApproachTest {
         constructor.visitInsn(Opcodes.RETURN);
         live.methods.add(constructor);
         for (MethodNode method : source.methods)
-            if (Set.of("projectApproach", "segmentGoal", "walkStart", "walkPath", "engineeringApproachFooting", "safeNavigationPath").contains(method.name)
+            if (Set.of("projectApproach", "segmentGoal", "blueprintCorridor", "nearOrWalk", "farmApproachPath",
+                    "approachStands", "segmentDetourPath",
+                    "walkStart", "walkPath", "engineeringApproachFooting", "safeNavigationPath").contains(method.name)
                     || method.name.startsWith("lambda$walkPath$")) live.methods.add(method);
         live.methods.add(approachBranch(source));
         String view = live.methods.stream().filter(m -> m.name.equals("walkPath"))
@@ -309,6 +400,7 @@ public class BlueprintSegmentApproachTest {
             "dev/societybots/fabric/WalkTerrain", Type.getInternalName(FixtureTerrain.class),
             "dev/societybots/fabric/BlueprintProjects", Type.getInternalName(FixtureTerrain.class),
             "dev/societybots/militia/WorkerLand", Type.getInternalName(FixtureTerrain.class),
+            "dev/societybots/militia/LightUnitPopulation", Type.getInternalName(FixtureTerrain.class),
             "net/minecraft/entity/ai/pathing/EntityNavigation", Type.getInternalName(FixtureNavigation.class),
             "net/minecraft/entity/ai/control/MoveControl", Type.getInternalName(FixtureMoveControl.class));
         var loader = new ClassLoader(BlueprintSegmentApproachTest.class.getClassLoader()) {
