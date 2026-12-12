@@ -43,14 +43,14 @@ class BlueprintYieldStandTest {
         assertEquals(new Route(true, 0), route(PROJECT, new Stack("packed_mud", 8), new Box(MUD)));
     }
 
-    @Test void emptyHandsKeepYieldingWithOrWithoutAStaleCargoMarker() throws Exception {
-        assertEquals(new Route(false, 1), route(null, EMPTY, new Box(MUD)));
-        assertEquals(new Route(false, 1), route(PROJECT, EMPTY, new Box(MUD)));
+    @Test void emptyHandsReachOrderWithOrWithoutAStaleCargoMarker() throws Exception {
+        assertEquals(new Route(true, 0), route(null, EMPTY, new Box(MUD)));
+        assertEquals(new Route(true, 0), route(PROJECT, EMPTY, new Box(MUD)));
     }
 
     @Test void unrelatedHeldStackKeepsYieldingAndClearFootprintStillReachesOrder() throws Exception {
         assertEquals(new Route(false, 1), route(null, new Stack("dirt", 16), new Box(MUD)));
-        assertEquals(new Route(true, 1), route(null, EMPTY, new Box(STAND_ASIDE)));
+        assertEquals(new Route(true, 0), route(null, EMPTY, new Box(STAND_ASIDE)));
     }
 
     // Execute the actual method prefix through its first dispatch, avoiding entity/server bootstrap.

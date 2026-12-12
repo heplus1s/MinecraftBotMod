@@ -779,8 +779,8 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private boolean blueprintStep(ServerWorld var1, UUID var2) {
-      // Cargo must reach order/act, including returning mismatched material to staging.
-      BlockPos var3 = this.blueprintCargo != null && !this.getMainHandStack().isEmpty()
+      // Empty hands must reach order/staging; project cargo must reach place/deliver.
+      BlockPos var3 = this.getMainHandStack().isEmpty() || this.blueprintCargo != null
          ? null : BlueprintProjects.yieldStand(var1, this, var2);
       if (var3 != null) {
          this.state = WorkerWork.State.WORKING;
