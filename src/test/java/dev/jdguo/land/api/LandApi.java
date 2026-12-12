@@ -7,7 +7,7 @@ import net.minecraft.util.math.BlockPos;
 
 /** Existing companion signatures, for offline reflection tests only. */
 public final class LandApi {
- public record Claim(UUID owner) {}
+ public record Claim(UUID owner, String ownerName) {}
  public record Permit(UUID owner, UUID worker, String dimension, BlockPos min, BlockPos max, long expiresAtTick) {}
  public static final Map<String,Permit> permits=new HashMap<>();
  public static final Set<String> ended=new HashSet<>();
@@ -17,7 +17,8 @@ public final class LandApi {
  public static boolean transferSucceeds=true,recordsBuyer=true;
  public static void reset() { permits.clear();ended.clear();refusedRevocations.clear();claims.clear();transfers=0;grants=0;transferSucceeds=true;recordsBuyer=true; }
  private static String key(String dimension,int x,int z) { return dimension+":"+x+":"+z; }
- public static void claim(String dimension,int x,int z,UUID owner) { claims.put(key(dimension,x,z),new Claim(owner)); }
+ public static void claim(String dimension,int x,int z,UUID owner) { claim(dimension,x,z,owner,null); }
+ public static void claim(String dimension,int x,int z,UUID owner,String ownerName) { claims.put(key(dimension,x,z),new Claim(owner,ownerName)); }
  public static Claim claimAt(MinecraftServer server,String dimension,int x,int z) { return claims.get(key(dimension,x,z)); }
  public static Object transferIndependentSingleChunkPeaceful(MinecraftServer server,UUID actor,UUID seller,UUID buyer,String buyerName,String dimension,int x,int z,String reference) {
   transfers++;dev.jdguo.bank.api.MarketSettlement.events.add("land");

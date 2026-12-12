@@ -2204,10 +2204,11 @@ public final class VillageSettlements extends PersistentState {
       }
    }
 
-   // Both purchased homes and existing claims must still pass the live title, transfer and work checks.
+   // Registration and revalidation share the same checks without expanding general building rights.
    record ResidenceSite(BlockView blocks, Predicate<BlockPos> loaded, BiPredicate<UUID, BlockPos> owned) {
       ResidenceSite(ServerWorld world) {
-         this(world, pos -> available(world, pos), (owner, pos) -> mayBuild(world, owner, pos));
+         this(world, pos -> available(world, pos), (owner, pos) -> !TerritoryTransferCleanup.fenced(world, owner, pos)
+            && available(world, pos) && LandAuthority.ownsResidence(world, owner, pos));
       }
 
       BlockState at(BlockPos pos) {

@@ -2,6 +2,8 @@ package dev.societybots.fabric;
 
 import java.lang.reflect.Method;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -70,26 +72,34 @@ public final class LandAuthority {
          || !var0.isInBuildLimit(var1)
          || !var0.getWorldBorder().contains(var1)
          || !var0.getChunkManager().isChunkLoaded(var1.getX() >> 4, var1.getZ() >> 4)) {
-         return new LandAuthority.Title(false, null);
+         return Title.UNKNOWN;
       } else if (!FabricLoader.getInstance().isModLoaded("landmod")) {
-         return new LandAuthority.Title(true, null);
-      } else if (LandAuthority.OwnerBinding.CLAIM == null) {
-         return new LandAuthority.Title(false, null);
-      } else {
-         try {
-            Object var2 = LandAuthority.OwnerBinding.CLAIM
-               .invoke(null, var0.getServer(), var0.getRegistryKey().getValue().toString(), var1.getX() >> 4, var1.getZ() >> 4);
-            if (var2 == null) {
-               return new LandAuthority.Title(true, null);
-            } else {
-               return var2.getClass().getMethod("owner").invoke(var2) instanceof UUID var4
-                  ? new LandAuthority.Title(true, var4)
-                  : new LandAuthority.Title(false, null);
-            }
-         } catch (LinkageError | RuntimeException | ReflectiveOperationException var5) {
-            return new LandAuthority.Title(false, null);
-         }
+         return Title.UNCLAIMED;
       }
+      return claimAt(var0.getServer(), var0.getRegistryKey().getValue().toString(), var1);
+   }
+
+   static Title claimAt(MinecraftServer server, String dimension, BlockPos pos) {
+      if (OwnerBinding.CLAIM == null) return Title.UNKNOWN;
+      try {
+         Object claim = OwnerBinding.CLAIM.invoke(null, server, dimension, pos.getX() >> 4, pos.getZ() >> 4);
+         if (claim == null) return Title.UNCLAIMED;
+         return claim.getClass().getMethod("owner").invoke(claim) instanceof UUID owner
+            ? new Title(true, owner, claim) : Title.UNKNOWN;
+      } catch (LinkageError | RuntimeException | ReflectiveOperationException unavailable) {
+         return Title.UNKNOWN;
+      }
+   }
+
+   static boolean ownsResidence(ServerWorld world, UUID resident, BlockPos pos) {
+      Title title = title(world, pos);
+      return title.allowsResidence(resident, () -> mayWorkAsOwner(world, resident, pos), () -> {
+         MinecraftServer server = world.getServer();
+         ServerPlayerEntity player = server.getPlayerManager().getPlayer(resident);
+         if (!LiveHiring.human(player) || server.getWorld(world.getRegistryKey()) != world
+               || TerritoryTransferCleanup.fenced(world, title.owner, pos) || LiveWars.workSealed(world, pos)) return null;
+         return player.getGameProfile().getName();
+      });
    }
 
    public static boolean ownsTitle(ServerWorld var0, UUID var1, BlockPos var2) {
@@ -176,6 +186,21 @@ public final class LandAuthority {
       }
    }
 
-   private record Title(boolean known, UUID owner) {
+   record Title(boolean known, UUID owner, Object claim) {
+      private static final Title UNKNOWN = new Title(false, null, null);
+      private static final Title UNCLAIMED = new Title(true, null, null);
+
+      // Offline profiles can have a different UUID. Only residence may use the live human's exact name.
+      boolean allowsResidence(UUID resident, BooleanSupplier ownerWork, Supplier<String> onlineHumanName) {
+         if (!known || owner == null || resident == null) return false;
+         if (owner.equals(resident)) return ownerWork.getAsBoolean();
+         String name = onlineHumanName.get();
+         if (name == null || name.isBlank()) return false;
+         try {
+            return name.equals(claim.getClass().getMethod("ownerName").invoke(claim));
+         } catch (LinkageError | RuntimeException | ReflectiveOperationException unavailable) {
+            return false;
+         }
+      }
    }
 }

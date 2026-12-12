@@ -75,9 +75,15 @@ class ResidentCampWiringTest {
         requires("NobilityCommands","verifyResidence","human","getBlockPos","verifyResidence");
         requires("VillageSettlements","verifyResidence","bindingEpoch","rememberConstruction","markDirty","save");
         requires("VillageSettlements","lordResidence","getOverworld","lordResidence","residenceMatches");
-        requires("VillageSettlements$ResidenceSite","new","mayBuild","available");
+        requires("VillageSettlements$ResidenceSite","new","fenced","available","ownsResidence");
+        requires("LandAuthority","ownsResidence","title","allowsResidence","mayWorkAsOwner","getPlayer","human",
+                "getGameProfile","getName","getWorld","fenced","workSealed");
         requires("VillageSettlements","mayBuild","fenced","available","owns","mayWorkAsOwner");
         requires("VillageLandPurchases","owns","ownsTitle");
+        for (var method : List.of("ownsTitle","mayEnterCombat","hasForeignTitle")) {
+            assertFalse(calls("LandAuthority",method).stream()
+                    .anyMatch(c -> Set.of("ownsResidence","allowsResidence").contains(c.name)));
+        }
         for (var method : List.of("lordResidence","verifyResidence")) {
             assertFalse(calls("VillageSettlements",method).stream().anyMatch(c -> c.owner.endsWith("/VillageLandPurchases")
                     || Set.of("initialGrant","movement","readBalance","unclaimed","observe","observeBatch").contains(c.name)));
