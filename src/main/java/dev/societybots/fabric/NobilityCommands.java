@@ -3,10 +3,12 @@ package dev.societybots.fabric;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
 import dev.societybots.core.DiplomacyLedger;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import net.minecraft.command.argument.BlockPosArgumentType;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -26,6 +28,11 @@ final class NobilityCommands {
       return CommandManager.literal("title")
          .executes(var0x -> info(var0x.getSource()))
          .then(CommandManager.literal("info").executes(var0x -> info(var0x.getSource())))
+         .then(CommandManager.literal("residence")
+            .then(CommandManager.literal("verify")
+               .executes(context -> verifyResidence(context, false))
+               .then(CommandManager.argument("focus", BlockPosArgumentType.blockPos())
+                  .executes(context -> verifyResidence(context, true)))))
          .then(
             CommandManager.literal("list")
                .executes(var0x -> list(var0x.getSource(), 1, false))
@@ -99,10 +106,21 @@ final class NobilityCommands {
                return 0;
             }
             feedback(var1.getSource(), Text.literal(var0 + " info/list/inbox 查看；apply/grant/transfer/swap/appoint/peace 后加玩家名或 UUID。"));
+            feedback(var1.getSource(), Text.literal(var0 + " residence verify [x y z] 核验本人领地内有屋顶的床，默认从脚下查找。"));
             feedback(var1.getSource(), Text.literal(var0 + " crown/dismiss 操作本人；accept/reject/forward/approve 后加提案 UUID。"));
             feedback(var1.getSource(), Text.literal(var0 + " pact <ally|break|war|truce|invite|pledge|leave> <在线玩家名或 UUID>。"));
             return 1;
          }));
+   }
+
+   private static int verifyResidence(CommandContext<ServerCommandSource> context, boolean hasFocus) {
+      var source = context.getSource();
+      var player = human(source);
+      if (player == null) return 0;
+      var focus = hasFocus ? BlockPosArgumentType.getBlockPos(context, "focus") : player.getBlockPos();
+      var result = VillageSettlements.verifyResidence(player, focus);
+      feedback(source, Text.literal(result.message()));
+      return result.success() ? 1 : 0;
    }
 
    static DiplomacyLedger.Action pactAction(String word) {

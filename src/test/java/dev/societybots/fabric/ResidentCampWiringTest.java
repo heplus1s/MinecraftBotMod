@@ -71,4 +71,16 @@ class ResidentCampWiringTest {
         requires("VillageSettlements","writeNbt","fromBlockState");
         requires("VillageSettlements","read","toBlockState");
     }
+    @Test void lordResidenceUsesCurrentLandTitleAndRetainsTransferAndWorkChecks() throws Exception {
+        requires("NobilityCommands","verifyResidence","human","getBlockPos","verifyResidence");
+        requires("VillageSettlements","verifyResidence","bindingEpoch","rememberConstruction","markDirty","save");
+        requires("VillageSettlements","lordResidence","getOverworld","lordResidence","residenceMatches");
+        requires("VillageSettlements$ResidenceSite","new","mayBuild","available");
+        requires("VillageSettlements","mayBuild","fenced","available","owns","mayWorkAsOwner");
+        requires("VillageLandPurchases","owns","ownsTitle");
+        for (var method : List.of("lordResidence","verifyResidence")) {
+            assertFalse(calls("VillageSettlements",method).stream().anyMatch(c -> c.owner.endsWith("/VillageLandPurchases")
+                    || Set.of("initialGrant","movement","readBalance","unclaimed","observe","observeBatch").contains(c.name)));
+        }
+    }
 }

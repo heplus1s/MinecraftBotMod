@@ -30,16 +30,19 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.Map.Entry;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.stream.StreamSupport;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.BedBlock;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BarrelBlockEntity;
 import net.minecraft.block.entity.BlockEntity;
 import net.minecraft.block.entity.LootableContainerBlockEntity;
+import net.minecraft.block.enums.BedPart;
 import net.minecraft.entity.passive.VillagerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
@@ -62,6 +65,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.util.math.BlockPos.Mutable;
+import net.minecraft.world.BlockView;
 import net.minecraft.world.PersistentState;
 import net.minecraft.world.World;
 import net.minecraft.world.Heightmap.Type;
@@ -89,6 +93,7 @@ public final class VillageSettlements extends PersistentState {
    private static final int WAR_DAMAGE_CAP = 8192;
    private static final int REPAIR_BATCH = 128;
    private static final int MAX_WITNESSES = 65536;
+   private static final int MAX_HOMES = 256;
    private static final Map<ServerWorld, Map<UUID, WorkWalk>> WALKS = new WeakHashMap<>();
    private static final Logger LOG = LoggerFactory.getLogger("SocietyBotsVillages");
    private static final BlueprintCatalog.Bucket[] PHASES = new BlueprintCatalog.Bucket[]{
@@ -894,10 +899,13 @@ public final class VillageSettlements extends PersistentState {
    }
 
    static void rememberConstruction(ServerWorld var0, UUID var1, BlockPos var2, BlockState var3) {
-      VillageSettlements var4 = get(var0);
-      if ((artificial(var3) || var3.isOf(Blocks.WATER)) && var4.construction.size() < 65536) {
-         var4.construction.put(var2.toImmutable(), new VillageSettlements.Witness(var1, var3));
-         var4.markDirty();
+      get(var0).rememberConstruction(var1, var2, var3);
+   }
+
+   private void rememberConstruction(UUID owner, BlockPos pos, BlockState state) {
+      if ((artificial(state) || state.isOf(Blocks.WATER)) && (construction.size() < MAX_WITNESSES || construction.containsKey(pos))) {
+         construction.put(pos.toImmutable(), new Witness(owner, state));
+         markDirty();
       }
    }
 
@@ -1419,7 +1427,7 @@ public final class VillageSettlements extends PersistentState {
       }
 
       if (var7 == null || var7.next >= var7.queue.size()) {
-         if (var5.isEmpty() || var3 == 3 && Math.floorMod(var0.getTime() + var1.hashCode(), 200) >= 20 || var6.homes.size() >= 256 && var7 == null) {
+         if (var5.isEmpty() || var3 == 3 && Math.floorMod(var0.getTime() + var1.hashCode(), 200) >= 20 || var6.homes.size() >= MAX_HOMES && var7 == null) {
             return null;
          }
 
@@ -2196,43 +2204,110 @@ public final class VillageSettlements extends PersistentState {
       }
    }
 
-   static boolean lordResidence(MinecraftServer var0, UUID var1) {
-      if (var0 != null && var1 != null && var0.isOnThread() && var0.getOverworld() != null) {
-         ServerWorld var2 = var0.getOverworld();
-         VillageSettlements var3 = get(var2);
-         VillageSettlements.Home var4 = var3.homes.get(var1);
-         if (var4 != null && var1.equals(var4.permit) && var4.next == var4.queue.size() && var4.tier >= 1 && var4.tier <= 2) {
-            BlockPos var5 = VillageLandPurchases.pendingResidenceCenter(var2, var1);
-            if (var5 != null && VillageLandPurchases.residenceApproved(var2, var1, var5)) {
-               for (BlueprintCatalog.Cell var6 : var4.queue) {
-                  BlockPos var8 = var6.pos();
-                  BlockState var9 = available(var2, var8) ? var2.getBlockState(var8) : null;
-                  if (var9 != null && mayBuild(var2, var1, var8) && var9.equals(var6.state())) {
-                     if (!artificial(var9)) {
-                        continue;
-                     }
-
-                     VillageSettlements.Witness var10 = var3.construction.get(var8);
-                     if (var10 != null && var1.equals(var10.owner) && var9.equals(var10.state)) {
-                        continue;
-                     }
-
-                     return false;
-                  }
-
-                  return false;
-               }
-
-               return true;
-            } else {
-               return false;
-            }
-         } else {
-            return false;
-         }
-      } else {
-         return false;
+   // Both purchased homes and existing claims must still pass the live title, transfer and work checks.
+   record ResidenceSite(BlockView blocks, Predicate<BlockPos> loaded, BiPredicate<UUID, BlockPos> owned) {
+      ResidenceSite(ServerWorld world) {
+         this(world, pos -> available(world, pos), (owner, pos) -> mayBuild(world, owner, pos));
       }
+
+      BlockState at(BlockPos pos) {
+         return loaded.test(pos) ? blocks.getBlockState(pos) : null;
+      }
+
+      BlueprintCatalog.Cell roof(BlockPos bed) {
+         for (int height = 1; height <= 6; height++) {
+            BlockPos pos = bed.up(height);
+            BlockState state = at(pos);
+            if (state == null) break;
+            // A full opaque block cuts off direct sky. Never certify a container or machine as construction.
+            if (state.isOpaqueFullCube(blocks, pos) && !state.hasBlockEntity() && !machine(state) && BlueprintCatalog.safe(state)) {
+               return new BlueprintCatalog.Cell(pos, state);
+            }
+         }
+         return null;
+      }
+   }
+
+   record ResidenceVerification(boolean success, String message) {}
+
+   static ResidenceVerification verifyResidence(ServerPlayerEntity player, BlockPos focus) {
+      ServerWorld world = player.getServerWorld();
+      if (world != world.getServer().getOverworld()) return new ResidenceVerification(false, "请在主世界核验领主居所。");
+      var result = get(world).verifyResidence(new ResidenceSite(world), player.getUuid(), focus, TerritoryTransferCleanup.bindingEpoch(world));
+      if (result.success()) world.getPersistentStateManager().save();
+      return result;
+   }
+
+   ResidenceVerification verifyResidence(ResidenceSite site, UUID owner, BlockPos focus, long epoch) {
+      if (!site.loaded.test(focus)) return new ResidenceVerification(false, "核验位置未加载或超出世界范围。");
+      if (epoch < 0 || !site.owned.test(owner, focus)) {
+         return new ResidenceVerification(false, "核验位置须在你本人拥有且可用的 LandMod 领地内。");
+      }
+      Home prior = homes.get(owner);
+      if (prior != null && prior.next < prior.queue.size()) return new ResidenceVerification(false, "你还有未完工的住宅。");
+      if (prior == null && homes.size() >= MAX_HOMES) return new ResidenceVerification(false, "住宅登记数量已达上限。");
+
+      String failure = "附近未找到完整的床，请靠近床或指定床的坐标。";
+      for (BlockPos pos : BlockPos.iterateOutwards(focus, 6, 3, 6)) {
+         BlockState bed = site.at(pos);
+         if (bed == null || !(bed.getBlock() instanceof BedBlock) || !BlueprintCatalog.safe(bed)) continue;
+         var facing = bed.get(BedBlock.FACING);
+         BlockPos foot = bed.get(BedBlock.PART) == BedPart.FOOT ? pos.toImmutable() : pos.offset(facing.getOpposite());
+         BlockPos head = foot.offset(facing);
+         BlockState a = site.at(foot), b = site.at(head);
+         if (a == null || b == null || !a.isOf(bed.getBlock()) || !b.isOf(bed.getBlock())
+               || a.get(BedBlock.PART) != BedPart.FOOT || b.get(BedBlock.PART) != BedPart.HEAD
+               || a.get(BedBlock.FACING) != facing || b.get(BedBlock.FACING) != facing) continue;
+         if (!site.owned.test(owner, foot) || !site.owned.test(owner, head)) {
+            failure = "整张床须位于你本人拥有且可用的 LandMod 领地内。";
+            continue;
+         }
+         var aboveFoot = site.roof(foot);
+         var aboveHead = site.roof(head);
+         if (aboveFoot == null || aboveHead == null) {
+            failure = "床头和床尾上方 6 格内都须有完整、不透光的实体屋顶。";
+            continue;
+         }
+         if (!site.owned.test(owner, aboveFoot.pos()) || !site.owned.test(owner, aboveHead.pos())) {
+            failure = "屋顶须位于你本人拥有且可用的 LandMod 领地内。";
+            continue;
+         }
+         var cells = List.of(new BlueprintCatalog.Cell(foot, a), new BlueprintCatalog.Cell(head, b), aboveFoot, aboveHead);
+         long needed = cells.stream().filter(c -> artificial(c.state()) && !construction.containsKey(c.pos())).count();
+         if (construction.size() + needed > MAX_WITNESSES) return new ResidenceVerification(false, "建造记录已满，无法登记居所。");
+         for (var cell : cells) rememberConstruction(owner, cell.pos(), cell.state());
+         homes.put(owner, new Home(owner, foot, "verified_shelter", 1, cells.size(), cells, epoch));
+         markDirty();
+         return new ResidenceVerification(true, "已核验并登记 T1 居所（" + foot.toShortString() + "）。稳定居住时长仍需累计。");
+      }
+      return new ResidenceVerification(false, failure);
+   }
+
+   static boolean lordResidence(MinecraftServer server, UUID owner) {
+      if (server == null || owner == null || !server.isOnThread() || server.getOverworld() == null) return false;
+      ServerWorld world = server.getOverworld();
+      return get(world).lordResidence(new ResidenceSite(world), owner);
+   }
+
+   boolean lordResidence(ResidenceSite site, UUID owner) {
+      Home home = homes.get(owner);
+      if (home == null || !owner.equals(home.permit) || home.queue.isEmpty() || home.next != home.queue.size()
+            || home.tier < 1 || home.tier > 2 || !site.owned.test(owner, home.origin)) return false;
+      for (var cell : home.queue) {
+         if (!site.owned.test(owner, cell.pos())) return false;
+         BlockState actual = site.at(cell.pos());
+         if (actual == null || !residenceMatches(actual, cell.state())) return false;
+         if (artificial(actual)) {
+            Witness witness = construction.get(cell.pos());
+            if (witness == null || !owner.equals(witness.owner) || !residenceMatches(actual, witness.state)) return false;
+         }
+      }
+      return true;
+   }
+
+   private static boolean residenceMatches(BlockState actual, BlockState saved) {
+      // Sleeping changes OCCUPIED, not the identity, location or orientation of the bed.
+      return actual.equals(saved) || actual.getBlock() instanceof BedBlock && witnessState(actual).equals(witnessState(saved));
    }
 
    private static long lightReserve(MinecraftServer var0, UUID var1) throws IOException {
@@ -2480,7 +2555,7 @@ public final class VillageSettlements extends PersistentState {
       return nbt;
    }
 
-   private static VillageSettlements read(NbtCompound var0) {
+   static VillageSettlements read(NbtCompound var0) {
       VillageSettlements var1 = new VillageSettlements();
       NbtList var2 = var0.getList("towns", 10);
 
@@ -2510,7 +2585,7 @@ public final class VillageSettlements extends PersistentState {
 
       NbtList var22 = var0.getList("homes", 10);
 
-      for (int var24 = 0; var24 < Math.min(256, var22.size()); var24++) {
+      for (int var24 = 0; var24 < Math.min(MAX_HOMES, var22.size()); var24++) {
          try {
             NbtCompound var26 = var22.getCompound(var24);
             NbtList var7 = var26.getList("cells", 10);
@@ -2544,7 +2619,7 @@ public final class VillageSettlements extends PersistentState {
 
       NbtList var25 = var0.getList("witnesses", 10);
 
-      for (int var27 = 0; var27 < Math.min(65536, var25.size()); var27++) {
+      for (int var27 = 0; var27 < Math.min(MAX_WITNESSES, var25.size()); var27++) {
          NbtCompound var29 = var25.getCompound(var27);
          if (var29.containsUuid("owner") && var29.contains("pos", 4)) {
             BlockState var32 = NbtHelper.toBlockState(Registries.BLOCK.getReadOnlyWrapper(), var29.getCompound("state"));

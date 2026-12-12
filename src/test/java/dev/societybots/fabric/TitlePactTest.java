@@ -56,6 +56,7 @@ class TitlePactTest {
    @ParameterizedTest
    @ValueSource(strings = {
       "", "info", "list", "list 2", "inbox", "inbox 2", "help",
+      "residence verify", "residence verify 200 64 120", "residence verify ~ ~ ~",
       "apply target", "grant target", "crown", "approve proposal", "transfer target", "swap target",
       "accept proposal", "reject proposal", "appoint target", "dismiss", "dismiss target",
       "forward proposal", "peace target", "pact ally target", "pact unknown target",
