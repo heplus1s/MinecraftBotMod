@@ -22,6 +22,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.Map.Entry;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import net.minecraft.block.BedBlock;
 import net.minecraft.block.BlockState;
@@ -1099,9 +1100,21 @@ public final class BlueprintProjects extends PersistentState {
    }
 
    public static boolean mayTraverse(ServerWorld world,UUID worker,BlockPos point){
-      for(var p:get(world).projects.values())if(p.crew.containsKey(worker)&&(!p.finished()||p.hasScaffolds())&&scope(world,p)
-         &&LightUnitEconomy.ownedBy(world.getServer(),worker,p.crewOwner)&&permit(world,p).test(point)
-         &&(!p.hosted||ContractCompanions.allows(world,worker,point)))return true;return false;
+      for(var p:get(world).projects.values())if(mayTraverse(p,worker,point,
+         () -> scope(world,p) && LightUnitEconomy.ownedBy(world.getServer(),worker,p.crewOwner),
+         pos -> permit(world,p).test(pos) && (!p.hosted||ContractCompanions.allows(world,worker,pos)),
+         pos -> WalkTerrain.loaded(world,pos) && !TerritoryTransferCleanup.fenced(world,p.employer,pos)
+            && LandAuthority.mayEnterCombat(world,p.employer,pos) && !LiveWars.workSealed(world,pos)
+            && world.getBlockState(pos).isAir()))return true;return false;
+   }
+
+   /** Travel through project air does not grant permission to place, break or open containers. */
+   static boolean mayTraverse(Project project,UUID worker,BlockPos point,BooleanSupplier scopedOwner,
+                              Predicate<BlockPos> workPermit,Predicate<BlockPos> airTravel) {
+      return project.crew.containsKey(worker) && (!project.finished()||project.hasScaffolds())
+         && scopedOwner.getAsBoolean()
+         && (!project.finished() && project.travelBounds.contains(point.getX()+0.5,point.getY()+0.5,point.getZ()+0.5)
+               && airTravel.test(point) || workPermit.test(point));
    }
 
    public static boolean crewAssigned(ServerWorld var0, UUID var1) {
@@ -1495,6 +1508,7 @@ public final class BlueprintProjects extends PersistentState {
       final BlockPos warehouse;
       final BlockPos staging;
       final List<BlueprintCatalog.Cell> cells;
+      final Box travelBounds;
       final Map<BlockPos, Integer> positions = new HashMap<>();
       final Map<Item,Integer> materialNeed=new HashMap<>();
       final List<BlockPos> parcelRepresentatives;
@@ -1530,15 +1544,18 @@ public final class BlueprintProjects extends PersistentState {
          this.queue = new dev.societybots.core.LayeredWorkQueue(cells.size(), i -> cells.get(i).pos().getY(), false, done);
 
          Map<Long, BlockPos> parcels = new HashMap<>();
+         Box travel = new Box(var6).union(new Box(var7));
          parcels.put(net.minecraft.util.math.ChunkPos.toLong(var6), var6);
          parcels.put(net.minecraft.util.math.ChunkPos.toLong(var7), var7);
          for (int var9 = 0; var9 < var8.size(); var9++) {
             BlockPos pos = var8.get(var9).pos();
+            travel = travel.union(new Box(pos));
             this.positions.put(pos, var9);
             var block=var8.get(var9).state();if(block!=null&&!BlueprintCatalog.follower(block))materialNeed.merge(BlueprintCatalog.item(block),BlueprintCatalog.cost(block),Math::addExact);
             parcels.putIfAbsent(net.minecraft.util.math.ChunkPos.toLong(pos), pos);
          }
          this.parcelRepresentatives = List.copyOf(parcels.values());
+         this.travelBounds = travel.expand(3.0);
       }
 
       boolean hasScaffolds() {return scaffolds.values().stream().anyMatch(debt->!debt.isEmpty());}
