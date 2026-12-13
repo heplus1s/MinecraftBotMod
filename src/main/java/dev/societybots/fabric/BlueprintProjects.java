@@ -1052,6 +1052,18 @@ public final class BlueprintProjects extends PersistentState {
                      ||p.hosted&&(!ContractCompanions.allows(world,worker.unitId(),root)||!ContractCompanions.allows(world,worker.unitId(),root.up(2)))||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
                      ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
                      ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
+                  // Soft natural ceilings above the feet block headroom for the jump/place gate (live: grass at y89 over under-slab crews).
+                  for(int dy=1;dy<=2;dy++){
+                     var ceiling=root.up(dy);
+                     if(p.positions.containsKey(ceiling)||ceiling.equals(p.staging)||ceiling.equals(p.warehouse)||!WorkWalk.loaded(world,ceiling)||!allowed.test(ceiling)
+                        ||p.hosted&&!ContractCompanions.allows(world,worker.unitId(),ceiling)||!world.getFluidState(ceiling).isEmpty())continue;
+                     var ceil=world.getBlockState(ceiling);
+                     if(!softNaturalScaffoldClearable(ceil))continue;
+                     worker.getNavigation().stop();
+                     if(!throttle(world,false,1))return false;
+                     if(world.setBlockState(ceiling,Blocks.DIRT.getDefaultState(),3)){debt.addLast(ceiling);action.root=null;get(world).markDirty();return true;}
+                     return false;
+                  }
                   var at=world.getBlockState(root);
                   boolean convertSoft=!at.isAir()&&softNaturalScaffoldClearable(at);
                   if(!at.isAir()&&!convertSoft)return false;
@@ -1061,7 +1073,8 @@ public final class BlueprintProjects extends PersistentState {
                      if(slot<0)return false;
                   }
                   worker.getNavigation().stop();worker.getJumpControl().setActive();
-                  if(worker.getY()<root.getY()+1.01)return false;
+                  // Soft conversion at feet does not require a jump that the ceiling would block.
+                  if(!convertSoft&&worker.getY()<root.getY()+1.01)return false;
                   if(!throttle(world,false,1))return false;
                   if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){
                      if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
