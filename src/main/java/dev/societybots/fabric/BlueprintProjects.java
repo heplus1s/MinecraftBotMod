@@ -1027,12 +1027,15 @@ public final class BlueprintProjects extends PersistentState {
       if(!task.scaffold())return false;
       var remainder=worker.engineeringSupplies().addStack(stack);if(!remainder.isEmpty())worker.dropStack(remainder);return true;
    }
+   /** Horizontal Manhattan reach for climb/teardown. Live plains_house staging→first cell is ~7 (> old 5). */
+   static final int SCAFFOLD_HORIZONTAL = 12;
    public static boolean scaffoldStep(ServerWorld world,LightUnitEntity worker,UUID owner,Task task){
       var p=get(world).projects.get(task.project());if(p==null||!p.crew.containsKey(worker.unitId())||!Objects.equals(owner,p.crewOwner)||!scope(world,p))return false;
       var debt=p.scaffolds.get(worker.unitId());
-      boolean down=task.deliver()||isBox(world,task)||Math.abs(task.pos().getX()-worker.getBlockX())+Math.abs(task.pos().getZ()-worker.getBlockZ())>5;
+      int horizontal=Math.abs(task.pos().getX()-worker.getBlockX())+Math.abs(task.pos().getZ()-worker.getBlockZ());
+      boolean down=task.deliver()||isBox(world,task)||horizontal>SCAFFOLD_HORIZONTAL;
       if(down && debt!=null&&!debt.isEmpty()) {p.scaffoldActions.compute(worker.unitId(),(id,a)->a!=null&&a.teardown?a:new ScaffoldAction(0,true));return true;}
-      if(!isBox(world,task)&&task.pos().getY()>worker.getBlockY()+2&&Math.abs(task.pos().getX()-worker.getBlockX())+Math.abs(task.pos().getZ()-worker.getBlockZ())<=5){
+      if(!isBox(world,task)&&task.pos().getY()>worker.getBlockY()+2&&horizontal<=SCAFFOLD_HORIZONTAL){
          p.scaffoldActions.putIfAbsent(worker.unitId(),new ScaffoldAction(task.pos().getY(),false));return true;
       }
       return p.scaffoldActions.containsKey(worker.unitId());
