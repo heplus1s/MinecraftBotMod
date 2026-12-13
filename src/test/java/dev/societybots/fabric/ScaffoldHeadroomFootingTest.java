@@ -16,6 +16,6 @@ public class ScaffoldHeadroomFootingTest {
     assertTrue(text.contains("boolean headroomOpen="), text);
     assertTrue(text.contains("COARSE_DIRT"), text);
     assertTrue(text.contains("refreshPositionAndAngles"), text);
-    assertTrue(text.contains("vanilla spread") || text.contains("grass cannot reclaim") || text.contains("coarse dirt"), text);
+    assertTrue(text.contains("softOrAirFeet"), text);
   }
 }

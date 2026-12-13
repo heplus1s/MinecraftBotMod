@@ -1053,8 +1053,11 @@ public final class BlueprintProjects extends PersistentState {
                   if(action.root==null){if(!worker.isOnGround())return false;action.root=worker.getBlockPos().toImmutable();}
                   var root=action.root;
                   if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
-                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
-                     ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
+                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty())return false;
+                  // Occupancy: ignore when the feet cell is soft/air we are about to convert or clear. Live t504u clips the
+                  // climbing worker inside grass/dirt at root; counting that column occupied deadlocks soft→coarse footing.
+                  boolean softOrAirFeet=world.getBlockState(root).isAir()||softNaturalScaffoldClearable(world.getBlockState(root));
+                  if(!softOrAirFeet&&!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
                   // Soft natural ceilings above the feet block headroom for the jump/place gate (live: grass/dirt at y89 over under-slab crews).
                   // Must run before allows(root.up(2)) gate: that same soft ceiling is what fails hosted allows mid-climb.
                   // Clear to AIR (passage). Do not convert headroom to solid dirt — that still blocks the climb (t504u 31ec6b8).
