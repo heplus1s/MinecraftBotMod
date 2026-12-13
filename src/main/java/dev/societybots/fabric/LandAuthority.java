@@ -112,10 +112,19 @@ public final class LandAuthority {
       return var3.known && (var3.owner == null || var3.owner.equals(var1));
    }
 
-   /** Project air travel rejects positive evidence of foreign ownership, including when combat is unavailable. */
+   /** Project air travel rejects positive evidence of foreign ownership, including when combat is unavailable.
+    * Live human employers may clear UUID drift the same way explicit work does: exact profile name equals claim OwnerName. */
    static boolean hasForeignTitle(ServerWorld world, UUID employer, BlockPos pos) {
       var title = title(world, pos);
-      return hasForeignTitle(title.known(), title.owner(), employer);
+      if (!hasForeignTitle(title.known(), title.owner(), employer)) return false;
+      MinecraftServer server = world.getServer();
+      if (server == null || employer == null) return true;
+      ServerPlayerEntity player = server.getPlayerManager().getPlayer(employer);
+      if (!LiveHiring.human(player) || player.getServerWorld() != world) return true;
+      if (TerritoryTransferCleanup.fenced(world, employer, pos)
+            || TerritoryTransferCleanup.fenced(world, title.owner(), pos)
+            || LiveWars.workSealed(world, pos)) return true;
+      return !title.sameOwnerName(player.getGameProfile().getName());
    }
 
    static boolean hasForeignTitle(boolean known, UUID owner, UUID employer) {
@@ -225,7 +234,7 @@ public final class LandAuthority {
          return matchesOwnerName(onlineHumanName.get());
       }
 
-      // Only residence and explicit work may resolve UUID drift from the live human's exact profile name.
+      // Residence, explicit work, and hosted blueprint air travel may resolve UUID drift from the live human's exact profile name.
       private boolean matchesOwnerName(String name) {
          if (name == null || name.isBlank() || claim == null) return false;
          try {
@@ -233,6 +242,10 @@ public final class LandAuthority {
          } catch (LinkageError | RuntimeException | ReflectiveOperationException unavailable) {
             return false;
          }
+      }
+
+      boolean sameOwnerName(String name) {
+         return matchesOwnerName(name);
       }
    }
 }

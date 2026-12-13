@@ -238,6 +238,25 @@ public class LandAuthorityTest {
         assertFalse(world.allowed(ORIGIN));
     }
 
+    @Test void liveHumanNameClearsForeignTitleForBlueprintAirTravelDespiteUuidDrift() throws Exception {
+        var foreign = authority().getDeclaredMethod("hasForeignTitle", World.class, UUID.class, BlockPos.class);
+        foreign.setAccessible(true);
+        LandApi.claim(DIM, 12, 7, STORED, "Testhost");
+        assertFalse((boolean) foreign.invoke(null, world, LIVE, ORIGIN), "matching live name is not foreign");
+        assertTrue(LandAuthority.hasForeignTitle(true, STORED, LIVE), "pure UUID overload still foreign");
+        LandApi.claim(DIM, 12, 7, STORED, "Other");
+        assertTrue((boolean) foreign.invoke(null, world, LIVE, ORIGIN), "other name stays foreign");
+        LandApi.claim(DIM, 12, 7, LIVE, "Testhost");
+        assertFalse((boolean) foreign.invoke(null, world, LIVE, ORIGIN), "matching UUID is never foreign");
+        LandApi.claim(DIM, 12, 7, STORED, "Testhost");
+        world.fenced = LIVE;
+        assertTrue((boolean) foreign.invoke(null, world, LIVE, ORIGIN), "fenced employer stays foreign");
+        world.fenced = null;
+        world.sealed = true;
+        assertTrue((boolean) foreign.invoke(null, world, LIVE, ORIGIN), "sealed parcel stays foreign");
+        world.sealed = false;
+    }
+
     @Test void hostedStartUsesExplicitAuthorityForTheWholeTemplateAndBothContainers() throws Exception {
         Stage3WiringTest.requires("fabric/BlueprintProjects", "direct", "compile", "mayDoExplicitWork", "add");
         Stage3WiringTest.requires("fabric/BlueprintProjects", "add", "boxes");
