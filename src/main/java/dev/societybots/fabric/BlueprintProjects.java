@@ -1048,22 +1048,25 @@ public final class BlueprintProjects extends PersistentState {
                public boolean pillar(){
                   if(action.root==null){if(!worker.isOnGround())return false;action.root=worker.getBlockPos().toImmutable();}
                   var root=action.root;
-                  if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||!allowed.test(root)||!allowed.test(root.up(2))
-                     ||p.hosted&&(!ContractCompanions.allows(world,worker.unitId(),root)||!ContractCompanions.allows(world,worker.unitId(),root.up(2)))||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
+                  if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
                      ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
                      ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
                   // Soft natural ceilings above the feet block headroom for the jump/place gate (live: grass at y89 over under-slab crews).
+                  // Must run before allows(root.up(2)) gate: that same soft ceiling is what fails hosted allows mid-climb.
                   for(int dy=1;dy<=2;dy++){
                      var ceiling=root.up(dy);
                      if(p.positions.containsKey(ceiling)||ceiling.equals(p.staging)||ceiling.equals(p.warehouse)||!WorkWalk.loaded(world,ceiling)||!allowed.test(ceiling)
-                        ||p.hosted&&!ContractCompanions.allows(world,worker.unitId(),ceiling)||!world.getFluidState(ceiling).isEmpty())continue;
+                        ||!world.getFluidState(ceiling).isEmpty())continue;
                      var ceil=world.getBlockState(ceiling);
                      if(!softNaturalScaffoldClearable(ceil))continue;
+                     // Soft conversion itself is footing, not blueprint placement; do not require allows(ceiling).
                      worker.getNavigation().stop();
                      if(!throttle(world,false,1))return false;
                      if(world.setBlockState(ceiling,Blocks.DIRT.getDefaultState(),3)){debt.addLast(ceiling);action.root=null;get(world).markDirty();return true;}
                      return false;
                   }
+                  if(!allowed.test(root)||!allowed.test(root.up(2))
+                     ||p.hosted&&(!ContractCompanions.allows(world,worker.unitId(),root)||!ContractCompanions.allows(world,worker.unitId(),root.up(2))))return false;
                   var at=world.getBlockState(root);
                   boolean convertSoft=!at.isAir()&&softNaturalScaffoldClearable(at);
                   if(!at.isAir()&&!convertSoft)return false;
