@@ -1022,6 +1022,16 @@ public final class BlueprintProjects extends PersistentState {
          || b == Blocks.SNOW || b == Blocks.SNOW_BLOCK || b == Blocks.DIRT_PATH;
    }
 
+   /**
+    * Hosted construction allows require the target cell to be replaceable (Land ConstructionPermits).
+    * Soft natural feet already occupied by grass/dirt fail that gate forever, so soft conversion must
+    * not ask allows — same rationale as soft ceiling clearance to AIR (t506u live 203,87,125).
+    * Air feet still need allows before placing new footing.
+    */
+   static boolean scaffoldFeetRequiresConstructionAllows(net.minecraft.block.BlockState at) {
+      return at.isAir() || !softNaturalScaffoldClearable(at);
+   }
+
    private static int scaffoldCount(LightUnitEntity worker){int count=0;var inv=worker.engineeringSupplies();for(int i=0;i<inv.size();i++)if(inv.getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!inv.getStack(i).hasNbt())count+=inv.getStack(i).getCount();return count;}
    public static boolean stashScaffold(LightUnitEntity worker,Task task,ItemStack stack){
       if(!task.scaffold())return false;
@@ -1053,11 +1063,8 @@ public final class BlueprintProjects extends PersistentState {
                   if(action.root==null){if(!worker.isOnGround())return false;action.root=worker.getBlockPos().toImmutable();}
                   var root=action.root;
                   if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
-                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty())return false;
-                  // Occupancy: ignore when the feet cell is soft/air we are about to convert or clear. Live t504u clips the
-                  // climbing worker inside grass/dirt at root; counting that column occupied deadlocks soft→coarse footing.
-                  boolean softOrAirFeet=world.getBlockState(root).isAir()||softNaturalScaffoldClearable(world.getBlockState(root));
-                  if(!softOrAirFeet&&!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
+                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
+                     ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
                   // Soft natural ceilings above the feet block headroom for the jump/place gate (live: grass/dirt at y89 over under-slab crews).
                   // Must run before allows(root.up(2)) gate: that same soft ceiling is what fails hosted allows mid-climb.
                   // Clear to AIR (passage). Do not convert headroom to solid dirt — that still blocks the climb (t504u 31ec6b8).
@@ -1077,9 +1084,14 @@ public final class BlueprintProjects extends PersistentState {
                      }
                      return false;
                   }
-                  if(!allowed.test(root)||!allowed.test(root.up(2))
-                     ||p.hosted&&(!ContractCompanions.allows(world,worker.unitId(),root)||!ContractCompanions.allows(world,worker.unitId(),root.up(2))))return false;
+                  if(!allowed.test(root)||!allowed.test(root.up(2)))return false;
                   var at=world.getBlockState(root);
+                  // Soft feet conversion is clearance into footing, not blueprint placement.
+                  // LandApi.allowsConstructionPlacement passes isReplaceable; grass/dirt fail forever (t506u).
+                  if(p.hosted){
+                     if(scaffoldFeetRequiresConstructionAllows(at)&&!ContractCompanions.allows(world,worker.unitId(),root))return false;
+                     if(!ContractCompanions.allows(world,worker.unitId(),root.up(2)))return false;
+                  }
                   boolean convertSoft=!at.isAir()&&softNaturalScaffoldClearable(at);
                   if(!at.isAir()&&!convertSoft)return false;
                   int slot=-1;
@@ -1089,16 +1101,9 @@ public final class BlueprintProjects extends PersistentState {
                   }
                   worker.getNavigation().stop();
                   // Soft conversion at feet does not require a jump that the ceiling would block.
-                  // Live t504u a9f8777: after soft headroom is already AIR, light workers never sample mid-air
-                  // (getY stays at floor), so requiring jump before dirt footing deadlocks with empty scaffold debt.
+                  // After soft headroom is already AIR, light workers stay on the floor; requiring jump before
+                  // dirt footing deadlocks with empty scaffold debt (t504u 75ab58d).
                   boolean headroomOpen=world.getBlockState(root.up()).isAir()&&world.getBlockState(root.up(2)).isAir();
-                  // Footings use coarse dirt: plain dirt next to grass is overwritten by vanilla spread (t504u live 203,87,125).
-                  boolean footing=world.getBlockState(root).isOf(Blocks.COARSE_DIRT)||world.getBlockState(root).isOf(Blocks.DIRT);
-                  if(footing&&worker.getY()<root.getY()+1.0){
-                     worker.getNavigation().stop();
-                     worker.refreshPositionAndAngles(root.getX()+0.5, root.getY()+1.0, root.getZ()+0.5, worker.getYaw(), worker.getPitch());
-                     action.root=null;return true;
-                  }
                   if(!convertSoft&&!headroomOpen){
                      worker.getJumpControl().setActive();
                      if(worker.getY()<root.getY()+1.01)return false;
@@ -1108,7 +1113,6 @@ public final class BlueprintProjects extends PersistentState {
                   // Consume plain dirt supplies but place coarse dirt so outdoor grass cannot reclaim the pillar.
                   if(world.setBlockState(root,Blocks.COARSE_DIRT.getDefaultState(),3)){
                      if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
-                     worker.refreshPositionAndAngles(root.getX()+0.5, root.getY()+1.0, root.getZ()+0.5, worker.getYaw(), worker.getPitch());
                      debt.addLast(root);action.root=null;get(world).markDirty();return true;
                   }return false;
                }
