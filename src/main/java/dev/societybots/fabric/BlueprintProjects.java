@@ -1058,7 +1058,7 @@ public final class BlueprintProjects extends PersistentState {
                      if(p.positions.containsKey(ceiling)||ceiling.equals(p.staging)||ceiling.equals(p.warehouse)||!WorkWalk.loaded(world,ceiling)||!allowed.test(ceiling)
                         ||!world.getFluidState(ceiling).isEmpty())continue;
                      var ceil=world.getBlockState(ceiling);
-                     if(!softNaturalScaffoldClearable(ceil))continue;
+                     if(!softNaturalScaffoldClearable(ceil)||ceil.isOf(Blocks.DIRT))continue; // already footing; do not restamp
                      // Soft conversion itself is footing, not blueprint placement; do not require allows(ceiling).
                      worker.getNavigation().stop();
                      if(!throttle(world,false,1))return false;
