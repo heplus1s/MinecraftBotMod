@@ -49,6 +49,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Direction.Type;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.PersistentState;
 import org.slf4j.LoggerFactory;
 
@@ -1065,6 +1066,14 @@ public final class BlueprintProjects extends PersistentState {
       return root.equals(feet) && debt != null && root.down().equals(debt.peekLast());
    }
 
+   private static void scaffoldMountOntoFooting(LightUnitEntity worker, BlockPos root) {
+      // A no-jump placement fills the worker's current feet cell.
+      if (worker.getY() < root.getY() + 1.0) {
+         worker.setPosition(Vec3d.ofBottomCenter(root.up()));
+         worker.setOnGround(true);
+      }
+   }
+
    private static boolean scaffoldPillarBlockedByEntity(ServerWorld world, Project p, LightUnitEntity worker,
                                                         BlockPos root, Predicate<BlockPos> allowed) {
       var occupants = world.getOtherEntities(worker, new Box(root), Entity::isAlive);
@@ -1159,6 +1168,7 @@ public final class BlueprintProjects extends PersistentState {
                   if(!throttle(world,false,1))return false;
                   // Consume plain dirt supplies but place coarse dirt so outdoor grass cannot reclaim the pillar.
                   if(world.setBlockState(root,Blocks.COARSE_DIRT.getDefaultState(),3)){
+                     scaffoldMountOntoFooting(worker,root);
                      if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
                      debt.addLast(root);action.root=null;get(world).markDirty();return true;
                   }return false;

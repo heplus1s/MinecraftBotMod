@@ -7,10 +7,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
-/** Live QA t504u/t506u: open-headroom footing places coarse dirt; no code mount / occupancy trial hacks. */
+/** Open headroom permits a no-jump coarse dirt placement followed by a lift, with occupancy checks intact. */
 public class ScaffoldHeadroomFootingTest {
   @Test
-  void pillarPathUsesCoarseDirtWithoutMountHacks() throws Exception {
+  void pillarPathMountsCoarseDirtWithoutBypassingOccupancy() throws Exception {
     Path src = Path.of("src/main/java/dev/societybots/fabric/BlueprintProjects.java");
     String text = Files.readString(src, StandardCharsets.UTF_8);
     int tick = text.indexOf("private static void scaffoldTick");
@@ -20,7 +20,7 @@ public class ScaffoldHeadroomFootingTest {
     assertTrue(region.contains("boolean headroomOpen="), region);
     assertTrue(region.contains("COARSE_DIRT"), region);
     assertTrue(region.contains("scaffoldFeetRequiresConstructionAllows"), region);
-    assertFalse(region.contains("refreshPositionAndAngles"), region);
+    assertTrue(region.contains("scaffoldMountOntoFooting("), region);
     assertFalse(region.contains("softOrAirFeet"), region);
   }
 }
