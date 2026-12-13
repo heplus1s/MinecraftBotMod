@@ -1089,10 +1089,11 @@ public final class BlueprintProjects extends PersistentState {
                   // Live t504u a9f8777: after soft headroom is already AIR, light workers never sample mid-air
                   // (getY stays at floor), so requiring jump before dirt footing deadlocks with empty scaffold debt.
                   boolean headroomOpen=world.getBlockState(root.up()).isAir()&&world.getBlockState(root.up(2)).isAir();
-                  // Existing dirt footing with the worker still clipped at floor Y: mount first (t504u 75ab58d live).
-                  if(convertSoft&&world.getBlockState(root).isOf(Blocks.DIRT)&&worker.getY()<root.getY()+1.0){
+                  // Footings use coarse dirt: plain dirt next to grass is overwritten by vanilla spread (t504u live 203,87,125).
+                  boolean footing=world.getBlockState(root).isOf(Blocks.COARSE_DIRT)||world.getBlockState(root).isOf(Blocks.DIRT);
+                  if(footing&&worker.getY()<root.getY()+1.0){
                      worker.getNavigation().stop();
-                     worker.setPosition(worker.getX(), root.getY()+1.0, worker.getZ());
+                     worker.refreshPositionAndAngles(root.getX()+0.5, root.getY()+1.0, root.getZ()+0.5, worker.getYaw(), worker.getPitch());
                      action.root=null;return true;
                   }
                   if(!convertSoft&&!headroomOpen){
@@ -1101,17 +1102,17 @@ public final class BlueprintProjects extends PersistentState {
                   }
                   if(!convertSoft&&headroomOpen&&!worker.isOnGround())return false;
                   if(!throttle(world,false,1))return false;
-                  if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){
+                  // Consume plain dirt supplies but place coarse dirt so outdoor grass cannot reclaim the pillar.
+                  if(world.setBlockState(root,Blocks.COARSE_DIRT.getDefaultState(),3)){
                      if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
-                     // Open-headroom place puts dirt into the feet cell; lift onto the new footing.
-                     if(worker.getY()<root.getY()+1.0)worker.setPosition(worker.getX(), root.getY()+1.0, worker.getZ());
+                     worker.refreshPositionAndAngles(root.getX()+0.5, root.getY()+1.0, root.getZ()+0.5, worker.getYaw(), worker.getPitch());
                      debt.addLast(root);action.root=null;get(world).markDirty();return true;
                   }return false;
                }
                public boolean tearLast(){
                   var block=debt.peekLast();if(block==null)return true;
                   if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,block,p.territoryEpoch)||!allowed.test(block)||!WorkWalk.loaded(world,block)||p.hosted&&!ContractCompanions.allows(world,worker.unitId(),block))return false;
-                  if(!world.getBlockState(block).isOf(Blocks.DIRT)){debt.removeLast();get(world).markDirty();return true;}
+                  if(!(world.getBlockState(block).isOf(Blocks.DIRT)||world.getBlockState(block).isOf(Blocks.COARSE_DIRT))){debt.removeLast();get(world).markDirty();return true;}
                   if(!worker.isOnGround()||!block.isWithinDistance(worker.getEyePos(),4.0)||!world.getFluidState(block.down()).isEmpty()
                      ||!world.getBlockState(block.down()).isFullCube(world,block.down())||!world.getOtherEntities(worker,new Box(block).stretch(0,2,0),Entity::isAlive).isEmpty()
                      ||p.positions.containsKey(block)||!throttle(world,true,1))return false;
