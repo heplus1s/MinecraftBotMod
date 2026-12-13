@@ -7,7 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
-/** Live QA t504u: open headroom must not require a mid-air jump sample before dirt footing. */
+/** Live QA t504u: open headroom footing must mount the worker onto placed dirt. */
 public class ScaffoldHeadroomFootingTest {
   @Test
   void pillarPathSkipsJumpWhenHeadroomAlreadyAir() throws Exception {
@@ -17,5 +17,7 @@ public class ScaffoldHeadroomFootingTest {
     assertTrue(text.contains("headroomOpen&&!worker.isOnGround()"), text);
     assertTrue(text.contains("!convertSoft&&!headroomOpen"), text);
     assertTrue(text.contains("getJumpControl().setActive()"), text);
+    assertTrue(text.contains("setPosition"), text);
+    assertTrue(text.contains("root.getY()+1.0"), text);
   }
 }

@@ -1089,6 +1089,12 @@ public final class BlueprintProjects extends PersistentState {
                   // Live t504u a9f8777: after soft headroom is already AIR, light workers never sample mid-air
                   // (getY stays at floor), so requiring jump before dirt footing deadlocks with empty scaffold debt.
                   boolean headroomOpen=world.getBlockState(root.up()).isAir()&&world.getBlockState(root.up(2)).isAir();
+                  // Existing dirt footing with the worker still clipped at floor Y: mount first (t504u 75ab58d live).
+                  if(convertSoft&&world.getBlockState(root).isOf(Blocks.DIRT)&&worker.getY()<root.getY()+1.0){
+                     worker.getNavigation().stop();
+                     worker.setPosition(worker.getX(), root.getY()+1.0, worker.getZ());
+                     action.root=null;return true;
+                  }
                   if(!convertSoft&&!headroomOpen){
                      worker.getJumpControl().setActive();
                      if(worker.getY()<root.getY()+1.01)return false;
@@ -1097,6 +1103,8 @@ public final class BlueprintProjects extends PersistentState {
                   if(!throttle(world,false,1))return false;
                   if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){
                      if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
+                     // Open-headroom place puts dirt into the feet cell; lift onto the new footing.
+                     if(worker.getY()<root.getY()+1.0)worker.setPosition(worker.getX(), root.getY()+1.0, worker.getZ());
                      debt.addLast(root);action.root=null;get(world).markDirty();return true;
                   }return false;
                }
