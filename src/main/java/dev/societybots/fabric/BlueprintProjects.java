@@ -1012,6 +1012,15 @@ public final class BlueprintProjects extends PersistentState {
       final dev.societybots.survival.TaskNode<dev.societybots.survival.ScaffoldUp.Context> node;
       ScaffoldAction(int height,boolean teardown){this.height=height;this.teardown=teardown;node=teardown?new dev.societybots.survival.ScaffoldTearDown():new dev.societybots.survival.ScaffoldUp(height);}
    }
+
+   /** Soft natural terrain that upward scaffold may convert to dirt footing (live: grass roof over under-slab staging). */
+   static boolean softNaturalScaffoldClearable(net.minecraft.block.BlockState state) {
+      var b = state.getBlock();
+      return b == Blocks.GRASS_BLOCK || b == Blocks.DIRT || b == Blocks.COARSE_DIRT || b == Blocks.ROOTED_DIRT
+         || b == Blocks.PODZOL || b == Blocks.MYCELIUM || b == Blocks.MOSS_BLOCK
+         || b == Blocks.SNOW || b == Blocks.SNOW_BLOCK || b == Blocks.DIRT_PATH;
+   }
+
    private static int scaffoldCount(LightUnitEntity worker){int count=0;var inv=worker.engineeringSupplies();for(int i=0;i<inv.size();i++)if(inv.getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!inv.getStack(i).hasNbt())count+=inv.getStack(i).getCount();return count;}
    public static boolean stashScaffold(LightUnitEntity worker,Task task,ItemStack stack){
       if(!task.scaffold())return false;
@@ -1041,13 +1050,23 @@ public final class BlueprintProjects extends PersistentState {
                   var root=action.root;
                   if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||!allowed.test(root)||!allowed.test(root.up(2))
                      ||p.hosted&&(!ContractCompanions.allows(world,worker.unitId(),root)||!ContractCompanions.allows(world,worker.unitId(),root.up(2)))||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
-                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root).isAir()||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
+                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
                      ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
-                  int slot=-1;for(int i=0;i<worker.engineeringSupplies().size();i++)if(worker.engineeringSupplies().getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!worker.engineeringSupplies().getStack(i).hasNbt()){slot=i;break;}
-                  if(slot<0)return false;worker.getNavigation().stop();worker.getJumpControl().setActive();
+                  var at=world.getBlockState(root);
+                  boolean convertSoft=!at.isAir()&&softNaturalScaffoldClearable(at);
+                  if(!at.isAir()&&!convertSoft)return false;
+                  int slot=-1;
+                  if(!convertSoft){
+                     for(int i=0;i<worker.engineeringSupplies().size();i++)if(worker.engineeringSupplies().getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!worker.engineeringSupplies().getStack(i).hasNbt()){slot=i;break;}
+                     if(slot<0)return false;
+                  }
+                  worker.getNavigation().stop();worker.getJumpControl().setActive();
                   if(worker.getY()<root.getY()+1.01)return false;
                   if(!throttle(world,false,1))return false;
-                  if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){worker.engineeringSupplies().getStack(slot).decrement(1);debt.addLast(root);action.root=null;get(world).markDirty();return true;}return false;
+                  if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){
+                     if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
+                     debt.addLast(root);action.root=null;get(world).markDirty();return true;
+                  }return false;
                }
                public boolean tearLast(){
                   var block=debt.peekLast();if(block==null)return true;
