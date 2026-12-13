@@ -9,7 +9,7 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 
-/** Live QA t504u: soft ceiling clearance is wired into upward scaffold pillar. */
+/** Live QA t504u: soft ceiling headroom clears to AIR (passage), wired into upward scaffold pillar. */
 public class ScaffoldCeilingClearTest {
   static ClassNode type(String type) throws Exception {
     var node = new ClassNode();
@@ -57,4 +57,31 @@ public class ScaffoldCeilingClearTest {
     }
     assertTrue(linked, "anonymous scaffold Context must call softNaturalScaffoldClearable");
   }
+
+  @Test
+  void softHeadroomClearanceUsesAirNotDirtConversionInScaffoldContext() throws Exception {
+    boolean sawAir = false;
+    for (int i = 1; i <= 32; i++) {
+      var path = "/dev/societybots/fabric/BlueprintProjects$" + i + ".class";
+      try (var in = ScaffoldCeilingClearTest.class.getResourceAsStream(path)) {
+        if (in == null) continue;
+        var node = new ClassNode();
+        new ClassReader(in).accept(node, 0);
+        boolean callsSoft = node.methods.stream()
+          .flatMap(m -> Arrays.stream(m.instructions.toArray()))
+          .filter(ins -> ins instanceof MethodInsnNode)
+          .map(ins -> (MethodInsnNode) ins)
+          .anyMatch(ins -> ins.name.equals("softNaturalScaffoldClearable"));
+        if (!callsSoft) continue;
+        var fields = node.methods.stream()
+          .flatMap(m -> Arrays.stream(m.instructions.toArray()))
+          .filter(ins -> ins instanceof FieldInsnNode)
+          .map(ins -> ((FieldInsnNode) ins).name)
+          .toList();
+        if (fields.contains("AIR")) sawAir = true;
+      }
+    }
+    assertTrue(sawAir, "scaffold Context that calls softNaturalScaffoldClearable must reference Blocks.AIR for headroom clearance");
+  }
+
 }
