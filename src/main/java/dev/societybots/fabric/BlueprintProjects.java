@@ -1050,6 +1050,50 @@ public final class BlueprintProjects extends PersistentState {
       }
       return p.scaffoldActions.containsKey(worker.unitId());
    }
+
+   static BlockPos scaffoldPillarYieldStand(BlockPos root, BlockPos feet, Predicate<BlockPos> usable) {
+      for (var direction : Type.HORIZONTAL) {
+         var side = feet.offset(direction);
+         if (side.getX() == root.getX() && side.getZ() == root.getZ()) continue;
+         if (usable.test(side)) return side;
+         if (usable.test(side.down())) return side.down();
+      }
+      return null;
+   }
+
+   static boolean ownsScaffoldFooting(BlockPos root, BlockPos feet, java.util.Deque<BlockPos> debt) {
+      return root.equals(feet) && debt != null && root.down().equals(debt.peekLast());
+   }
+
+   private static boolean scaffoldPillarBlockedByEntity(ServerWorld world, Project p, LightUnitEntity worker,
+                                                        BlockPos root, Predicate<BlockPos> allowed) {
+      var occupants = world.getOtherEntities(worker, new Box(root), Entity::isAlive);
+      if (occupants.isEmpty()) return false;
+      boolean ownsFooting = ownsScaffoldFooting(root, worker.getBlockPos(), p.scaffolds.get(worker.unitId()));
+      LightUnitEntity yielding = null;
+      for (var other : occupants) {
+         if (!(other instanceof LightUnitEntity mate) || !p.crew.containsKey(mate.unitId())) return true;
+         if (ownsFooting) continue;
+         if (!mate.getNavigation().isIdle()) return true;
+         var climb = p.scaffoldActions.get(mate.unitId());
+         if (climb != null && !climb.teardown && ownsScaffoldFooting(root, mate.getBlockPos(), p.scaffolds.get(mate.unitId()))) return true;
+         if (mate.engineeringReady()) yielding = mate;
+      }
+      // The builder standing on its own last footing keeps the column even on a narrow pillar.
+      if (ownsFooting) return false;
+
+      // Before the first footing, move one idle teammate at a time. A yielding worker must
+      // finish stepping clear instead of sending the waiting builder back the other way.
+      if (yielding != null && worker.getNavigation().isIdle()) {
+         var mate = yielding;
+         var stand = scaffoldPillarYieldStand(root, mate.getBlockPos(), pos ->
+            WalkTerrain.standable(world, pos) && allowed.test(pos) && allowed.test(pos.up())
+               && world.getOtherEntities(mate, new Box(pos).stretch(0, 1, 0), Entity::isAlive).isEmpty());
+         if (stand != null) mate.engineeringApproachFooting(world, stand);
+      }
+      return true;
+   }
+
    private static void scaffoldTick(ServerWorld world){
       for(var p:get(world).projects.values()) {
          if(p.finished())p.scaffolds.forEach((worker,debt)->{if(!debt.isEmpty())p.scaffoldActions.putIfAbsent(worker,new ScaffoldAction(0,true));});
@@ -1063,8 +1107,11 @@ public final class BlueprintProjects extends PersistentState {
                   if(action.root==null){if(!worker.isOnGround())return false;action.root=worker.getBlockPos().toImmutable();}
                   var root=action.root;
                   if(TerritoryTransferCleanup.invalidatedBinding(world,p.employer,root,p.territoryEpoch)||p.positions.containsKey(root)||root.equals(p.staging)||root.equals(p.warehouse)
-                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty()
-                     ||!world.getOtherEntities(worker,new Box(root).stretch(0,2,0),Entity::isAlive).isEmpty())return false;
+                     ||!WorkWalk.loaded(world,root)||!world.getBlockState(root.down()).isFullCube(world,root.down())||!world.getFluidState(root).isEmpty())return false;
+                  if(scaffoldPillarBlockedByEntity(world,p,worker,root,allowed)){
+                     action.root=null; // A yielding worker must retry from its new feet.
+                     return false;
+                  }
                   // Soft natural ceilings above the feet block headroom for the jump/place gate (live: grass/dirt at y89 over under-slab crews).
                   // Must run before allows(root.up(2)) gate: that same soft ceiling is what fails hosted allows mid-climb.
                   // Clear to AIR (passage). Do not convert headroom to solid dirt — that still blocks the climb (t504u 31ec6b8).
