@@ -1084,9 +1084,16 @@ public final class BlueprintProjects extends PersistentState {
                      for(int i=0;i<worker.engineeringSupplies().size();i++)if(worker.engineeringSupplies().getStack(i).isOf(net.minecraft.item.Items.DIRT)&&!worker.engineeringSupplies().getStack(i).hasNbt()){slot=i;break;}
                      if(slot<0)return false;
                   }
-                  worker.getNavigation().stop();worker.getJumpControl().setActive();
+                  worker.getNavigation().stop();
                   // Soft conversion at feet does not require a jump that the ceiling would block.
-                  if(!convertSoft&&worker.getY()<root.getY()+1.01)return false;
+                  // Live t504u a9f8777: after soft headroom is already AIR, light workers never sample mid-air
+                  // (getY stays at floor), so requiring jump before dirt footing deadlocks with empty scaffold debt.
+                  boolean headroomOpen=world.getBlockState(root.up()).isAir()&&world.getBlockState(root.up(2)).isAir();
+                  if(!convertSoft&&!headroomOpen){
+                     worker.getJumpControl().setActive();
+                     if(worker.getY()<root.getY()+1.01)return false;
+                  }
+                  if(!convertSoft&&headroomOpen&&!worker.isOnGround())return false;
                   if(!throttle(world,false,1))return false;
                   if(world.setBlockState(root,Blocks.DIRT.getDefaultState(),3)){
                      if(!convertSoft)worker.engineeringSupplies().getStack(slot).decrement(1);
