@@ -206,8 +206,14 @@ public final class BlueprintProjects extends PersistentState {
             state=ContractCompanions.escrow(p.escrow);
          }
          boolean granted=liveHostedContract(world,p) && ContractCompanions.frozen(p.escrow,p.employer,p.foreman,p.currency,new java.math.BigInteger(p.amount));
-         BlockPos min=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow());
-         BlockPos max=new BlockPos(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(),p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow());
+         BlockPos min=new BlockPos(
+            Math.min(Math.min(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(), p.warehouse.getX()), p.staging.getX()),
+            Math.min(Math.min(p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(), p.warehouse.getY()), p.staging.getY()),
+            Math.min(Math.min(p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow(), p.warehouse.getZ()), p.staging.getZ()));
+         BlockPos max=new BlockPos(
+            Math.max(Math.max(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(), p.warehouse.getX()), p.staging.getX()),
+            Math.max(Math.max(p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(), p.warehouse.getY()), p.staging.getY()),
+            Math.max(Math.max(p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow(), p.warehouse.getZ()), p.staging.getZ()));
          p.hostState=p.permits.tick(granted,p.crew.keySet(),
                worker -> ContractCompanions.allows(world,worker,min) && ContractCompanions.allows(world,worker,max)
                   && p.parcelRepresentatives.stream().filter(pos -> p.positions.containsKey(pos))
@@ -1103,10 +1109,24 @@ public final class BlueprintProjects extends PersistentState {
       return var4 == null ? null : new BlueprintProjects.Escort(var4.point(), var4.stop());
    }
 
+
+   /** Land construction AABB for a hosted project: blueprint cells union warehouse and staging. */
+   static BlockPos[] hostedPermitBounds(Project p) {
+      int minX=Math.min(Math.min(p.cells.stream().mapToInt(c->c.pos().getX()).min().orElseThrow(), p.warehouse.getX()), p.staging.getX());
+      int minY=Math.min(Math.min(p.cells.stream().mapToInt(c->c.pos().getY()).min().orElseThrow(), p.warehouse.getY()), p.staging.getY());
+      int minZ=Math.min(Math.min(p.cells.stream().mapToInt(c->c.pos().getZ()).min().orElseThrow(), p.warehouse.getZ()), p.staging.getZ());
+      int maxX=Math.max(Math.max(p.cells.stream().mapToInt(c->c.pos().getX()).max().orElseThrow(), p.warehouse.getX()), p.staging.getX());
+      int maxY=Math.max(Math.max(p.cells.stream().mapToInt(c->c.pos().getY()).max().orElseThrow(), p.warehouse.getY()), p.staging.getY());
+      int maxZ=Math.max(Math.max(p.cells.stream().mapToInt(c->c.pos().getZ()).max().orElseThrow(), p.warehouse.getZ()), p.staging.getZ());
+      return new BlockPos[]{new BlockPos(minX,minY,minZ), new BlockPos(maxX,maxY,maxZ)};
+   }
    public static boolean mayTraverse(ServerWorld world,UUID worker,BlockPos point){
       for(var p:get(world).projects.values())if(mayTraverse(p,worker,point,
          () -> scope(world,p) && LightUnitEconomy.ownedBy(world.getServer(),worker,p.crewOwner),
-         pos -> permit(world,p).test(pos) && (!p.hosted||ContractCompanions.allows(world,worker,pos)),
+         // Hosted Land construction permits cover blueprint cells only. Approach footing, staging and
+         // warehouse stay under mayDoExplicitWork (permit); requiring allows() there blocks haul when
+         // boxes sit below the house Y-range (live QA: permit y90-96 vs staging y84 / warehouse y82).
+         pos -> permit(world,p).test(pos) && (!p.hosted || !p.positions.containsKey(pos) || ContractCompanions.allows(world,worker,pos)),
          pos -> WalkTerrain.loaded(world,pos) && !TerritoryTransferCleanup.fenced(world,p.employer,pos)
             && !LiveWars.workSealed(world,pos) && world.getBlockState(pos).isAir()
             && !LandAuthority.hasForeignTitle(world,p.employer,pos)))return true;return false;
