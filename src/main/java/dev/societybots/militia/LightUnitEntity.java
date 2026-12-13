@@ -1185,12 +1185,24 @@ public final class LightUnitEntity extends VillagerEntity {
    }
 
    private void invalidateStaleWork(ServerWorld world, UUID owner) {
-      boolean staleBlueprint = this.blueprintCargo != null && !BlueprintProjects.exists(world, this.blueprintCargo);
-      if (staleBlueprint) {
+      boolean missingProject = this.blueprintCargo != null && !BlueprintProjects.exists(world, this.blueprintCargo);
+      // After cancel, older builds cleared blueprintCargo but left carrying+mainhand set; treat that orphan haul the same.
+      boolean orphanHaul = this.carrying && this.blueprintCargo == null && !this.getMainHandStack().isEmpty()
+         && this.kind == WorkerWork.Kind.IDLE;
+      if (missingProject || orphanHaul) {
          this.blueprintGoal = null;
          this.blueprintCargo = null;
-         // Keep physical items in held equipment. This cargo has no valid recipient; never auto-deliver it.
-         this.pause(WorkerWork.State.BLOCKED);
+         // Cancelled/removed projects leave no delivery target. Drop stranded haul so the worker can accept a new order.
+         // Do not invent a recipient chest; physical items stay in-world for recovery.
+         if (this.carrying || !this.getMainHandStack().isEmpty()) {
+            ItemStack held = this.getMainHandStack();
+            if (!held.isEmpty()) {
+               this.dropStack(held.copy());
+               this.equipStack(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
+            }
+            this.carrying = false;
+         }
+         this.state = WorkerWork.State.IDLE;
       }
       if (owner == null) return;
       boolean lostSource = this.source != null && TerritoryTransferCleanup.revokedBinding(world, owner, this.source, this.territoryBindingEpoch);

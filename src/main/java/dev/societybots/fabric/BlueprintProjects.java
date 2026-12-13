@@ -194,7 +194,8 @@ public final class BlueprintProjects extends PersistentState {
       var owner=world.getServer().getPlayerManager().getPlayer(p.employer); var foreman=world.getServer().getPlayerManager().getPlayer(p.foreman);
       if(!p.finished()) {
          if(owner!=null && (!LiveHiring.human(owner) || !owner.isAlive() || owner.isSpectator())) p.cancelled=true;
-         if(foreman!=null && !eligibleHostedContractor(world,foreman,p.id)) p.cancelled=true;
+         // Present but not-yet-ordinary foreman (e.g. carpet spawn before botmod load) must pause like offline, not cancel.
+         if(foreman!=null && SocietyBotsMod.isRegisteredOrdinary(foreman) && !eligibleHostedContractor(world,foreman,p.id)) p.cancelled=true;
       }
       String state=ContractCompanions.escrow(p.escrow);
       if(p.cancelled || p.finished() && !p.hasScaffolds()) {
