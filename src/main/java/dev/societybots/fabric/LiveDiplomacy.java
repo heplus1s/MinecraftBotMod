@@ -406,6 +406,21 @@ public final class LiveDiplomacy {
       }
    }
 
+   // Chat only needs incoming offers. Opening the full view also registers the player's name.
+   static List<Inbox> inbox(ServerPlayerEntity player) throws IOException {
+      MinecraftServer server = player.getServer();
+      WorldDiplomacy data = world(server);
+      return inbox(data.ledger, snapshot(server, data), player.getUuid(), now(server));
+   }
+
+   private static List<Inbox> inbox(DiplomacyLedger ledger, Snapshot snapshot, UUID recipient, long tick) {
+      return ledger.incoming(recipient, tick).stream()
+         .filter(proposal -> OwnershipRules.formalEmployer(snapshot.role(proposal.from())))
+         .limit(64L)
+         .map(proposal -> new Inbox(proposal.id(), snapshot.name(proposal.from()), description(proposal.action())))
+         .toList();
+   }
+
    static LiveDiplomacy.View view(ServerPlayerEntity var0, String var1) {
       MinecraftServer var2 = var0.getServer();
       UUID var3 = var0.getUuid();
@@ -430,13 +445,7 @@ public final class LiveDiplomacy {
             .limit(256L)
             .map(var4x -> target(var2, var6, var5, var3, var4x.getKey()))
             .toList();
-         List var12 = var6.incoming(var3, now(var2))
-            .stream()
-            .filter(var1x -> OwnershipRules.formalEmployer(var5.role(var1x.from())))
-            .limit(64L)
-            .map(var1x -> new LiveDiplomacy.Inbox(var1x.id(), var5.name(var1x.from()), description(var1x.action())))
-            .toList();
-         return new LiveDiplomacy.View(var10, var11, var12, var1);
+         return new LiveDiplomacy.View(var10, var11, inbox(var6, var5, var3, now(var2)), var1);
       } catch (RuntimeException | IOException var13) {
          return new LiveDiplomacy.View("外交账本不可用", List.of(), List.of(), "未变更外交记录。");
       }

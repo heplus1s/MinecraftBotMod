@@ -5,9 +5,11 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import dev.societybots.core.DiplomacyLedger;
+import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Function;
 import net.minecraft.command.argument.BlockPosArgumentType;
 import net.minecraft.server.command.CommandManager;
 import net.minecraft.server.command.ServerCommandSource;
@@ -69,6 +71,7 @@ final class NobilityCommands {
          .then(person("peace", 12))
          .then(
             CommandManager.literal("pact")
+               .then(CommandManager.literal("inbox").executes(context -> pactInbox(context.getSource())))
                .then(
                   CommandManager.argument("action", StringArgumentType.word())
                      .then(
@@ -108,7 +111,7 @@ final class NobilityCommands {
             feedback(var1.getSource(), Text.literal(var0 + " info/list/inbox 查看；apply/grant/transfer/swap/appoint/peace 后加玩家名或 UUID。"));
             feedback(var1.getSource(), Text.literal(var0 + " residence verify [x y z] 核验本人领地内有屋顶的床，默认从脚下查找。"));
             feedback(var1.getSource(), Text.literal(var0 + " crown/dismiss 操作本人；accept/reject/forward/approve 后加提案 UUID。"));
-            feedback(var1.getSource(), Text.literal(var0 + " pact <ally|break|war|truce|invite|pledge|leave> <在线玩家名或 UUID>。"));
+            pactHelp(var1.getSource());
             return 1;
          }));
    }
@@ -123,6 +126,36 @@ final class NobilityCommands {
       return result.success() ? 1 : 0;
    }
 
+   private static void pactHelp(ServerCommandSource source) {
+      feedback(source, Text.literal("/botmod title pact <ally|break|war|truce|invite|pledge|leave|accept|reject> <目标>。"));
+      feedback(source, Text.literal("/botmod title pact inbox 查看外交提案。accept/reject 只填提案 UUID，其他动作填在线玩家名或玩家 UUID。"));
+   }
+
+   private static int pactInbox(ServerCommandSource source) {
+      ServerPlayerEntity player = human(source);
+      if (player == null) return 0;
+      List<LiveDiplomacy.Inbox> proposals;
+      try {
+         proposals = LiveDiplomacy.inbox(player);
+      } catch (IOException | RuntimeException unavailable) {
+         feedback(source, Text.literal("外交账本不可用，无法查看提案。"));
+         return 0;
+      }
+      if (proposals.isEmpty()) {
+         feedback(source, Text.literal("暂无待处理的外交提案。"));
+      }
+      for (var proposal : proposals) {
+         feedback(source, pactProposal(proposal));
+      }
+      return 1;
+   }
+
+   static Text pactProposal(LiveDiplomacy.Inbox proposal) {
+      return Text.literal(proposal.name() + " · " + proposal.description() + "  " + proposal.id())
+         .append(suggest("同意", "pact accept", proposal.id()))
+         .append(suggest("拒绝", "pact reject", proposal.id()));
+   }
+
    static DiplomacyLedger.Action pactAction(String word) {
       return switch (word.toLowerCase(Locale.ROOT)) {
          case "ally" -> DiplomacyLedger.Action.ALLY;
@@ -132,6 +165,8 @@ final class NobilityCommands {
          case "invite" -> DiplomacyLedger.Action.INVITE;
          case "pledge" -> DiplomacyLedger.Action.PLEDGE;
          case "leave" -> DiplomacyLedger.Action.LEAVE;
+         case "accept" -> DiplomacyLedger.Action.ACCEPT;
+         case "reject" -> DiplomacyLedger.Action.REJECT;
          default -> null;
       };
    }
@@ -143,20 +178,31 @@ final class NobilityCommands {
       }
       DiplomacyLedger.Action action = pactAction(actionWord);
       if (action == null) {
-         feedback(source, Text.literal("外交动作：ally / break / war / truce / invite / pledge / leave。"));
+         pactHelp(source);
          return 0;
       }
-      UUID target = parseUuid(targetWord);
-      if (target == null) {
-         ServerPlayerEntity online = player.getServer().getPlayerManager().getPlayer(targetWord);
-         if (online == null) {
-            feedback(source, Text.literal("找不到在线玩家，请用在线玩家名或 UUID。"));
-            return 0;
-         }
-         target = online.getUuid();
-      }
+      UUID target = pactTarget(source, action, targetWord, name -> {
+         ServerPlayerEntity online = player.getServer().getPlayerManager().getPlayer(name);
+         return online == null ? null : online.getUuid();
+      });
+      if (target == null) return 0;
       feedback(source, Text.literal(LiveDiplomacy.action(player, action.ordinal() + 1, target)));
       return 1;
+   }
+
+   static UUID pactTarget(ServerCommandSource source, DiplomacyLedger.Action action, String targetWord,
+                          Function<String, UUID> onlinePlayerId) {
+      UUID target = parseUuid(targetWord);
+      if (target != null) return target;
+      if (action == DiplomacyLedger.Action.ACCEPT || action == DiplomacyLedger.Action.REJECT) {
+         feedback(source, Text.literal("无效的提案 UUID，请用 /botmod title pact inbox 查看。"));
+         return null;
+      }
+      target = onlinePlayerId.apply(targetWord);
+      if (target == null) {
+         feedback(source, Text.literal("找不到在线玩家，请用在线玩家名或 UUID。"));
+      }
+      return target;
    }
 
    private static LiteralArgumentBuilder<ServerCommandSource> self(String var0, int var1) {
@@ -353,11 +399,13 @@ final class NobilityCommands {
 
    private static void appendAction(MutableText var0, UUID var1, int var2, int var3, String var4, String var5) {
       if ((var2 & 1 << var3 - 1) != 0) {
-         var0.append(
-            Text.literal("  [" + var4 + "]")
-               .styled(var2x -> var2x.withClickEvent(new ClickEvent(Action.SUGGEST_COMMAND, "/botmod title " + var5 + " " + var1)))
-         );
+         var0.append(suggest(var4, var5, var1));
       }
+   }
+
+   private static Text suggest(String label, String command, UUID id) {
+      return Text.literal("  [" + label + "]")
+         .styled(style -> style.withClickEvent(new ClickEvent(Action.SUGGEST_COMMAND, "/botmod title " + command + " " + id)));
    }
 
    private static int act(ServerCommandSource var0, int var1, UUID var2) {
